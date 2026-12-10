@@ -257,7 +257,7 @@ R_VR_GLProc / R_VR_CurrentTarget
 ==============
 */
 void *R_VR_GLProc( const char *name ) {
-	return SDL_GL_GetProcAddress( name );
+	return GLimp_GetProcAddress( name );
 }
 
 // what the renderer draws into right now: tr.mainFbo, or the pass's swapchain image

@@ -294,9 +294,18 @@ void CG_Ragdoll_Init( void ) {
 	memset( rdPool, 0, sizeof( rdPool ) );
 	trap_Cvar_Register( &vr_ragdolls, "vr_ragdolls", "1", CVAR_ARCHIVE );
 	trap_Cvar_Register( &vr_ragdollGravity, "vr_ragdollGravity", RD_GRAVITY, CVAR_ARCHIVE );
+	#ifdef __ANDROID__
+	// Quest: Jolt ragdolls only to start with; the muscle-driven hit reactions cost too much CPU
+	trap_Cvar_Register( &vr_activeRagdolls, "vr_activeRagdolls", "0", CVAR_ARCHIVE );
+#else
 	trap_Cvar_Register( &vr_activeRagdolls, "vr_activeRagdolls", "1", CVAR_ARCHIVE );
+#endif
 	trap_Cvar_Register( &vr_activeStrength, "vr_activeStrength", "1", CVAR_ARCHIVE );
+	#ifdef __ANDROID__
+	trap_Cvar_Register( &vr_realWeights, "vr_realWeights", "0", CVAR_ARCHIVE );     // Quest: 62 Hz physics
+#else
 	trap_Cvar_Register( &vr_realWeights, "vr_realWeights", "1", CVAR_ARCHIVE );
+#endif
 	trap_Cvar_Register( &vr_activeEuphoria, "vr_activeEuphoria", "1", CVAR_ARCHIVE );
 	trap_Cvar_Register( &vr_activeHits, "vr_activeHits", "1", CVAR_ARCHIVE );
 	RD_GuAnimInit();

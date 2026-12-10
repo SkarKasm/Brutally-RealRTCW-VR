@@ -1701,6 +1701,9 @@ void	GLimp_SetGamma( unsigned char red[256],
 					 unsigned char blue[256] );
 
 void	GLimp_InitExtraExtensions( void );
+// GL entry points and extensions: SDL's on the PC, gl4es's (desktop GL over GLES) on Quest
+void	*GLimp_GetProcAddress( const char *name );
+qboolean	GLimp_ExtensionSupported( const char *extension );
 
 
 /*

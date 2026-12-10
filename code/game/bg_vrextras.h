@@ -39,7 +39,11 @@ typedef enum {
 	VRX_COUNT
 } vrExtra_t;
 
+#ifdef __ANDROID__
+#define VRX_DEFAULTS    "11111221200"    // Quest: as the PC, but the voxel gore off (too heavy for the headset)
+#else
 #define VRX_DEFAULTS    "11111221201"    // a digit per setting, in that order
+#endif
 
 // EV_VR_GORE (eventParm): what happened to the body otherEntityNum, the blow along origin2
 typedef enum {

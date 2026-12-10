@@ -447,10 +447,10 @@ ifneq (,$(findstring "$(PLATFORM)", "linux" "gnu_kfreebsd" "kfreebsd-gnu" "gnu")
   THREAD_LIBS=-lpthread
   LIBS=-ldl -lm
 
-  FFMPEG_CFLAGS := $(shell pkg-config --cflags libavcodec libavformat libavutil libswscale libswresample)
-  FFMPEG_LIBS   := $(shell pkg-config --libs   libavcodec libavformat libavutil libswscale libswresample)
+  FFMPEG_CFLAGS ?= $(shell pkg-config --cflags libavcodec libavformat libavutil libswscale libswresample)
+  FFMPEG_LIBS   ?= $(shell pkg-config --libs   libavcodec libavformat libavutil libswscale libswresample)
 
-  CFLAGS = $(FFMPEG_CFLAGS)
+  CFLAGS = $(FFMPEG_CFLAGS) $(ANDROID_CFLAGS)
   LIBS  += $(FFMPEG_LIBS)
 
   ifeq ($(USE_LOCAL_HEADERS),1)
@@ -1438,7 +1438,13 @@ endef
 # Jolt Physics: C++17, built with the same defines for the library and the wrapper (Jolt checks
 # they match). SSE4.2 and no AVX, so it runs on any PC that can run VR.
 JOLTDIR=$(MOUNT_DIR)/JoltPhysics
-JOLT_CXXFLAGS=-std=c++17 -I$(JOLTDIR) -DNDEBUG -DJPH_USE_SSE4_1 -DJPH_USE_SSE4_2 -msse4.2 -mpopcnt \
+ifeq ($(ARCH),arm64)
+# Quest / Android (arm64): Jolt picks NEON by itself
+JOLT_SIMD=
+else
+JOLT_SIMD=-DJPH_USE_SSE4_1 -DJPH_USE_SSE4_2 -msse4.2 -mpopcnt
+endif
+JOLT_CXXFLAGS=-std=c++17 -I$(JOLTDIR) -DNDEBUG $(JOLT_SIMD) \
   -O2 -ffp-contract=off -fno-strict-aliasing -fvisibility=hidden -w
 JOLTSRC=$(filter-out $(JOLTDIR)/Jolt/Compute/DX12/% $(JOLTDIR)/Jolt/Compute/VK/% $(JOLTDIR)/Jolt/Compute/MTL/%, \
   $(wildcard $(JOLTDIR)/Jolt/*.cpp $(JOLTDIR)/Jolt/*/*.cpp $(JOLTDIR)/Jolt/*/*/*.cpp $(JOLTDIR)/Jolt/*/*/*/*.cpp))
@@ -2461,7 +2467,8 @@ ifdef MINGW
     $(B)/client/sys_win32.o
 else
   Q3OBJ += \
-    $(B)/client/sys_unix.o
+    $(B)/client/sys_unix.o \
+    $(B)/client/sys_android.o
 endif
 
 ifeq ($(PLATFORM),darwin)

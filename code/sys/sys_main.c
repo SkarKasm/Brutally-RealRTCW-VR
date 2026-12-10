@@ -37,6 +37,13 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #else
 #	include <SDL3/SDL.h>
 #endif
+#ifdef __ANDROID__
+// Quest: SDLActivity loads libmain.so and calls SDL_main
+#	include <SDL3/SDL_main.h>
+void Sys_Android_Init( void );
+const char *Sys_Android_BasePath( void );
+const char *Sys_Android_HomePath( void );
+#endif
 #endif
 
 #include "sys_local.h"
@@ -750,8 +757,17 @@ int main( int argc, char **argv )
 #endif
 
 	Sys_ParseArgs( argc, argv );
+#ifdef __ANDROID__
+	// Quest: the game files are where the player copied them, the mod's pk3s, settings and
+	// saves in its "game" folder, as in the PC download
+	Sys_Android_Init( );
+	Sys_SetBinaryPath( Sys_Android_BasePath( ) );
+	Sys_SetDefaultInstallPath( Sys_Android_BasePath( ) );
+	Q_strcat( commandLine, sizeof( commandLine ), va( "+set fs_homepath \"%s\" ", Sys_Android_HomePath( ) ) );
+#else
 	Sys_SetBinaryPath( Sys_Dirname( argv[ 0 ] ) );
 	Sys_SetDefaultInstallPath( DEFAULT_BASEDIR );
+#endif
 
 	// Concatenate the command line for passing to Com_Init
 	for( i = 1; i < argc; i++ )

@@ -30,17 +30,52 @@ Parts of the OpenXR setup follow the structure of DrBeef's JKXR / RTCWQuest
 
 #include "client.h"
 
-#ifdef _WIN32
+#if defined( _WIN32 ) || defined( __ANDROID__ )
 
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <unknwn.h>     // openxr_platform.h's win32 section references IUnknown
 
 #define XR_USE_PLATFORM_WIN32
 #define XR_USE_GRAPHICS_API_OPENGL
+#else
+// Quest (standalone Android): the same session on the headset's own OpenXR runtime,
+// with a GLES context under the renderer (which runs its desktop GL through gl4es)
+#include <dlfcn.h>
+#include <jni.h>
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#ifdef USE_LOCAL_HEADERS
+#	include "SDL3/SDL.h"
+#else
+#	include <SDL3/SDL.h>
+#endif
+#include <SDL3/SDL_system.h>
+
+#define XR_USE_PLATFORM_ANDROID
+#define XR_USE_GRAPHICS_API_OPENGL_ES
+#ifndef APIENTRY
+#define APIENTRY
+#endif
+typedef void *HMODULE;
+#endif
 #define XR_NO_PROTOTYPES
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
+
+#ifdef __ANDROID__
+// the desktop names used below, mapped to the GLES binding
+#define XR_KHR_OPENGL_ENABLE_EXTENSION_NAME         XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME
+#define XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_KHR          XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR
+#define XrSwapchainImageOpenGLKHR                   XrSwapchainImageOpenGLESKHR
+#define XrGraphicsRequirementsOpenGLKHR             XrGraphicsRequirementsOpenGLESKHR
+#define XR_TYPE_GRAPHICS_REQUIREMENTS_OPENGL_KHR    XR_TYPE_GRAPHICS_REQUIREMENTS_OPENGL_ES_KHR
+#define VR_XR_GRAPHICS_FUNCS( X )                   X( xrGetOpenGLESGraphicsRequirementsKHR )
+#define qxrGetOpenGLGraphicsRequirementsKHR         qxrGetOpenGLESGraphicsRequirementsKHR
+#else
+#define VR_XR_GRAPHICS_FUNCS( X )                   X( xrGetOpenGLGraphicsRequirementsKHR )
+#endif
 
 void CL_KeyEvent( int key, qboolean down, unsigned time );
 void SCR_DrawScreenField( stereoFrame_t stereoFrame );
@@ -73,9 +108,11 @@ typedef void ( APIENTRY *PFNGLBINDFRAMEBUFFER )( GLenum target, GLuint fb );
 typedef void ( APIENTRY *PFNGLFRAMEBUFFERTEXTURE2D )( GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level );
 typedef GLenum ( APIENTRY *PFNGLCHECKFRAMEBUFFERSTATUS )( GLenum target );
 typedef void ( APIENTRY *PFNGLDISABLE )( GLenum cap );
+#ifdef _WIN32
 typedef PROC ( WINAPI *PFNWGLGETPROCADDRESS )( LPCSTR name );
 typedef HGLRC ( WINAPI *PFNWGLGETCURRENTCONTEXT )( void );
 typedef HDC ( WINAPI *PFNWGLGETCURRENTDC )( void );
+#endif
 
 static PFNGLGENFRAMEBUFFERS qglGenFramebuffers;
 static PFNGLDELETEFRAMEBUFFERS qglDeleteFramebuffers;
@@ -83,6 +120,35 @@ static PFNGLBINDFRAMEBUFFER qglBindFramebuffer;
 static PFNGLFRAMEBUFFERTEXTURE2D qglFramebufferTexture2D;
 static PFNGLCHECKFRAMEBUFFERSTATUS qglCheckFramebufferStatus;
 static PFNGLDISABLE qglDisable;
+#ifdef __ANDROID__
+/*
+The renderer's GL goes through gl4es, which tracks framebuffers itself: the swapchain
+framebuffers are made and bound through gl4es (so the renderer can draw and blit into
+them), but the swapchain textures, which gl4es never saw, are attached with the GLES
+driver's own call. The same split RTCWQuest, Lambda1VR and JKXR use.
+*/
+static PFNGLFRAMEBUFFERTEXTURE2D qglesFramebufferTexture2D;
+static PFNGLCHECKFRAMEBUFFERSTATUS qglesCheckFramebufferStatus;
+static PFNGLDISABLE qglesDisable;
+void *GLimp_GetProcAddress( const char *name );     // the renderer's (gl4es), linked in on Quest
+static JavaVM *vrJavaVM;
+static jobject vrActivity;
+
+static qboolean VR_LoadGL( void ) {
+	qglGenFramebuffers = GLimp_GetProcAddress( "glGenFramebuffers" );
+	qglDeleteFramebuffers = GLimp_GetProcAddress( "glDeleteFramebuffers" );
+	qglBindFramebuffer = GLimp_GetProcAddress( "glBindFramebuffer" );
+	qglFramebufferTexture2D = GLimp_GetProcAddress( "glFramebufferTexture2D" );
+	qglCheckFramebufferStatus = GLimp_GetProcAddress( "glCheckFramebufferStatus" );
+	qglDisable = GLimp_GetProcAddress( "glDisable" );
+	qglesFramebufferTexture2D = (PFNGLFRAMEBUFFERTEXTURE2D)eglGetProcAddress( "glFramebufferTexture2D" );
+	qglesCheckFramebufferStatus = (PFNGLCHECKFRAMEBUFFERSTATUS)eglGetProcAddress( "glCheckFramebufferStatus" );
+	qglesDisable = (PFNGLDISABLE)eglGetProcAddress( "glDisable" );
+
+	return qglGenFramebuffers && qglDeleteFramebuffers && qglBindFramebuffer && qglCheckFramebufferStatus &&
+		   qglDisable && qglesFramebufferTexture2D && qglesCheckFramebufferStatus && qglesDisable;
+}
+#else
 static PFNWGLGETCURRENTCONTEXT qwglGetCurrentContext;
 static PFNWGLGETCURRENTDC qwglGetCurrentDC;
 
@@ -122,6 +188,7 @@ static qboolean VR_LoadGL( void ) {
 	return qwglGetCurrentContext && qwglGetCurrentDC && qglGenFramebuffers && qglDeleteFramebuffers &&
 		   qglBindFramebuffer && qglFramebufferTexture2D && qglCheckFramebufferStatus && qglDisable;
 }
+#endif
 
 /*
 ==============================================================================
@@ -141,7 +208,7 @@ OpenXR entry points, resolved from the loader at runtime
 	X( xrGetSystem ) \
 	X( xrGetSystemProperties ) \
 	X( xrEnumerateViewConfigurationViews ) \
-	X( xrGetOpenGLGraphicsRequirementsKHR ) \
+	VR_XR_GRAPHICS_FUNCS( X ) \
 	X( xrCreateSession ) \
 	X( xrDestroySession ) \
 	X( xrBeginSession ) \
@@ -442,6 +509,47 @@ Loader / instance
 */
 
 static qboolean VR_LoadLoader( void ) {
+#ifdef __ANDROID__
+	PFN_xrInitializeLoaderKHR initLoader = NULL;
+	XrLoaderInitInfoAndroidKHR lii;
+	JNIEnv *env;
+	jobject activity;
+
+	xr.loader = dlopen( "libopenxr_loader.so", RTLD_NOW | RTLD_LOCAL );
+	if ( !xr.loader ) {
+		Com_Printf( "VR: no OpenXR loader in the APK (%s)\n", dlerror() );
+		return qfalse;
+	}
+	qxrGetInstanceProcAddr = (PFN_xrGetInstanceProcAddr)dlsym( xr.loader, "xrGetInstanceProcAddr" );
+	if ( !qxrGetInstanceProcAddr ) {
+		Com_Printf( "VR: OpenXR loader has no xrGetInstanceProcAddr\n" );
+		return qfalse;
+	}
+
+	// the Android loader needs the Java VM and the activity before anything else
+	env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+	activity = (jobject)SDL_GetAndroidActivity();
+	if ( !env || !activity ) {
+		Com_Printf( "VR: no Android activity\n" );
+		return qfalse;
+	}
+	( *env )->GetJavaVM( env, &vrJavaVM );
+	vrActivity = ( *env )->NewGlobalRef( env, activity );
+	( *env )->DeleteLocalRef( env, activity );
+
+	if ( XR_FAILED( qxrGetInstanceProcAddr( XR_NULL_HANDLE, "xrInitializeLoaderKHR", (PFN_xrVoidFunction *)&initLoader ) ) || !initLoader ) {
+		Com_Printf( "VR: OpenXR loader has no xrInitializeLoaderKHR\n" );
+		return qfalse;
+	}
+	Com_Memset( &lii, 0, sizeof( lii ) );
+	lii.type = XR_TYPE_LOADER_INIT_INFO_ANDROID_KHR;
+	lii.applicationVM = vrJavaVM;
+	lii.applicationContext = vrActivity;
+	if ( XR_FAILED( initLoader( (const XrLoaderInitInfoBaseHeaderKHR *)&lii ) ) ) {
+		Com_Printf( "VR: xrInitializeLoaderKHR failed\n" );
+		return qfalse;
+	}
+#else
 	static const char *names[] = { "openxr_loader.dll", "libopenxr_loader.dll" };
 	int i;
 
@@ -458,6 +566,7 @@ static qboolean VR_LoadLoader( void ) {
 		Com_Printf( "VR: OpenXR loader has no xrGetInstanceProcAddr\n" );
 		return qfalse;
 	}
+#endif
 
 #define VR_XR_LOAD_GLOBAL( name ) \
 	if ( XR_FAILED( qxrGetInstanceProcAddr( XR_NULL_HANDLE, #name, (PFN_xrVoidFunction *)&q##name ) ) ) return qfalse;
@@ -487,7 +596,12 @@ static qboolean VR_HasExtension( XrExtensionProperties *exts, uint32_t count, co
 static qboolean VR_CreateInstance( void ) {
 	XrExtensionProperties *exts;
 	uint32_t extCount = 0, i;
+#ifdef __ANDROID__
+	const char *enabled[2] = { XR_KHR_OPENGL_ENABLE_EXTENSION_NAME, XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME };
+	XrInstanceCreateInfoAndroidKHR iciAndroid;
+#else
 	const char *enabled[1] = { XR_KHR_OPENGL_ENABLE_EXTENSION_NAME };
+#endif
 	XrInstanceCreateInfo ici;
 	XrInstanceProperties props;
 	XrSystemGetInfo sgi;
@@ -518,8 +632,15 @@ static qboolean VR_CreateInstance( void ) {
 	Q_strncpyz( ici.applicationInfo.engineName, "RealRTCW", XR_MAX_ENGINE_NAME_SIZE );
 	ici.applicationInfo.applicationVersion = 1;
 	ici.applicationInfo.apiVersion = XR_API_VERSION_1_0;
-	ici.enabledExtensionCount = 1;
+	ici.enabledExtensionCount = ARRAY_LEN( enabled );
 	ici.enabledExtensionNames = enabled;
+#ifdef __ANDROID__
+	Com_Memset( &iciAndroid, 0, sizeof( iciAndroid ) );
+	iciAndroid.type = XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR;
+	iciAndroid.applicationVM = vrJavaVM;
+	iciAndroid.applicationActivity = vrActivity;
+	ici.next = &iciAndroid;
+#endif
 
 	if ( !VR_OK( qxrCreateInstance( &ici, &xr.instance ) ) ) {
 		return qfalse;
@@ -904,8 +1025,13 @@ static qboolean VR_CreateSwapchain( vrSwapchain_t *sc, int width, int height ) {
 	qglGenFramebuffers( sc->imageCount, sc->fbos );
 	for ( i = 0; i < sc->imageCount; i++ ) {
 		qglBindFramebuffer( GL_FRAMEBUFFER, sc->fbos[i] );
+#ifdef __ANDROID__
+		qglesFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sc->images[i].image, 0 );
+		if ( qglesCheckFramebufferStatus( GL_FRAMEBUFFER ) != GL_FRAMEBUFFER_COMPLETE ) {
+#else
 		qglFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sc->images[i].image, 0 );
 		if ( qglCheckFramebufferStatus( GL_FRAMEBUFFER ) != GL_FRAMEBUFFER_COMPLETE ) {
+#endif
 			Com_Printf( "VR: swapchain framebuffer incomplete\n" );
 			qglBindFramebuffer( GL_FRAMEBUFFER, 0 );
 			return qfalse;
@@ -937,6 +1063,11 @@ static GLuint VR_AcquireSwapchain( vrSwapchain_t *sc ) {
 		return 0;
 	}
 	sc->acquired = qtrue;
+#ifdef __ANDROID__
+	// the game writes gamma encoded colour into the sRGB swapchain: keep the driver from
+	// encoding it a second time
+	qglesDisable( GL_FRAMEBUFFER_SRGB );
+#endif
 	return sc->fbos[sc->current];
 }
 
@@ -944,6 +1075,19 @@ static void VR_ReleaseSwapchain( vrSwapchain_t *sc ) {
 	XrSwapchainImageReleaseInfo ri = { XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
 
 	if ( sc->acquired ) {
+#ifdef __ANDROID__
+		{
+			// gl4es may still hold drawing back: hand it all to the driver before the
+			// runtime takes the image
+			static void ( APIENTRY *qglFlush4es )( void );
+			if ( !qglFlush4es ) {
+				qglFlush4es = GLimp_GetProcAddress( "glFlush" );
+			}
+			if ( qglFlush4es ) {
+				qglFlush4es();
+			}
+		}
+#endif
 		qxrReleaseSwapchainImage( sc->handle, &ri );
 		sc->acquired = qfalse;
 	}
@@ -1042,7 +1186,13 @@ Called once the renderer has created its window and GL context.
 */
 static void VR_InitSession( void ) {
 	XrGraphicsRequirementsOpenGLKHR req = { XR_TYPE_GRAPHICS_REQUIREMENTS_OPENGL_KHR };
+#ifdef __ANDROID__
+	XrGraphicsBindingOpenGLESAndroidKHR binding = { XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR };
+	EGLint configId = 0, numConfigs = 0;
+	EGLint configAttribs[] = { EGL_CONFIG_ID, 0, EGL_NONE };
+#else
 	XrGraphicsBindingOpenGLWin32KHR binding = { XR_TYPE_GRAPHICS_BINDING_OPENGL_WIN32_KHR };
+#endif
 	XrSessionCreateInfo sci;
 
 	if ( !xr.instanceReady || xr.session != XR_NULL_HANDLE ) {
@@ -1057,12 +1207,24 @@ static void VR_InitSession( void ) {
 	// mandatory before xrCreateSession
 	qxrGetOpenGLGraphicsRequirementsKHR( xr.instance, xr.systemId, &req );
 
+#ifdef __ANDROID__
+	binding.display = eglGetCurrentDisplay();
+	binding.context = eglGetCurrentContext();
+	if ( binding.display == EGL_NO_DISPLAY || binding.context == EGL_NO_CONTEXT ) {
+		Com_Printf( S_COLOR_YELLOW "VR: no current GLES context\n" );
+		return;
+	}
+	eglQueryContext( binding.display, binding.context, EGL_CONFIG_ID, &configId );
+	configAttribs[1] = configId;
+	eglChooseConfig( binding.display, configAttribs, &binding.config, 1, &numConfigs );
+#else
 	binding.hDC = qwglGetCurrentDC();
 	binding.hGLRC = qwglGetCurrentContext();
 	if ( !binding.hDC || !binding.hGLRC ) {
 		Com_Printf( S_COLOR_YELLOW "VR: no current GL context\n" );
 		return;
 	}
+#endif
 
 	Com_Memset( &sci, 0, sizeof( sci ) );
 	sci.type = XR_TYPE_SESSION_CREATE_INFO;
@@ -1332,7 +1494,11 @@ void CL_VR_Shutdown( void ) {
 		xr.instance = XR_NULL_HANDLE;
 	}
 	if ( xr.loader ) {
+#ifdef __ANDROID__
+		dlclose( xr.loader );
+#else
 		FreeLibrary( xr.loader );
+#endif
 		xr.loader = NULL;
 	}
 	xr.instanceReady = qfalse;
@@ -3051,6 +3217,9 @@ qboolean CL_VR_RenderFrame( void ) {
 
 	// 1 = left eye in game, the UI panel in menus; 2 = always the UI layer
 	mirror = vr_mirror->integer;
+#ifdef __ANDROID__
+	mirror = 0;     // no monitor on the headset
+#endif
 
 	for ( eye = 0; eye < 2; eye++ ) {
 		fbo = VR_AcquireSwapchain( &xr.eyes[eye] );
@@ -3169,7 +3338,7 @@ void CL_VR_Cursor_f( void ) {
 	xr.uiCursorY = atoi( Cmd_Argv( 2 ) );
 }
 
-#else // !_WIN32
+#else // neither Windows nor Quest
 
 void CL_VR_Init( void ) { Com_Memset( &com_vr, 0, sizeof( com_vr ) ); }
 void CL_VR_Shutdown( void ) {}

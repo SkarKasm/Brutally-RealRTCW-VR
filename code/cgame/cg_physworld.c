@@ -465,7 +465,11 @@ void CG_Physics_Frame( void ) {
 void CG_Physics_Init( void ) {
 	trap_Cvar_Register( &vr_physics, "vr_physics", "1", CVAR_ARCHIVE );
 	trap_Cvar_Register( &vr_ragdollGravityPW, "vr_ragdollGravity", "400", CVAR_ARCHIVE );
+	#ifdef __ANDROID__
+	trap_Cvar_Register( &vr_physicsBudget, "vr_physicsBudget", "3", CVAR_ARCHIVE );     // Quest: 3 ms a frame
+#else
 	trap_Cvar_Register( &vr_physicsBudget, "vr_physicsBudget", "6", CVAR_ARCHIVE );
+#endif
 	pwBuilt = qfalse;
 	pwReady = qfalse;
 }

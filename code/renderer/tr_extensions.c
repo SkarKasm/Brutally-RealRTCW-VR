@@ -45,13 +45,13 @@ void GLimp_InitExtraExtensions( void )
 
 	// OpenGL 3.0 - GL_ARB_framebuffer_object
 	extension = "GL_ARB_framebuffer_object";
-	if ( q_gl_version_at_least_3_0 || SDL_GL_ExtensionSupported( extension ) )
+	if ( q_gl_version_at_least_3_0 || GLimp_ExtensionSupported( extension ) )
 	{
 		qglGetIntegerv( GL_MAX_RENDERBUFFER_SIZE, &glRefConfig.maxRenderbufferSize );
 		qglGetIntegerv( GL_MAX_COLOR_ATTACHMENTS, &glRefConfig.maxColorAttachments );
 
 		glExtFuncMissing = qfalse;
-#define GLE(ret, name, ...) qgl##name = (name##proc *) SDL_GL_GetProcAddress("gl" #name); if (!qgl##name) { ri.Printf(PRINT_WARNING, "WARNING: OpenGL function 'gl%s' not found\n", #name); glExtFuncMissing = qtrue; }
+#define GLE(ret, name, ...) qgl##name = (name##proc *) GLimp_GetProcAddress("gl" #name); if (!qgl##name) { ri.Printf(PRINT_WARNING, "WARNING: OpenGL function 'gl%s' not found\n", #name); glExtFuncMissing = qtrue; }
 		QGL_ARB_framebuffer_object_PROCS;
 #undef GLE
 
@@ -68,10 +68,10 @@ void GLimp_InitExtraExtensions( void )
 
 	// both share the same entry points and every effect here needs both, so track as one capability
 	extension = "GL_ARB_vertex_program / GL_ARB_fragment_program";
-	if ( SDL_GL_ExtensionSupported( "GL_ARB_vertex_program" ) && SDL_GL_ExtensionSupported( "GL_ARB_fragment_program" ) )
+	if ( GLimp_ExtensionSupported( "GL_ARB_vertex_program" ) && GLimp_ExtensionSupported( "GL_ARB_fragment_program" ) )
 	{
 		glExtFuncMissing = qfalse;
-#define GLE(ret, name, ...) qgl##name = (name##proc *) SDL_GL_GetProcAddress("gl" #name); if (!qgl##name) { ri.Printf(PRINT_WARNING, "WARNING: OpenGL function 'gl%s' not found\n", #name); glExtFuncMissing = qtrue; }
+#define GLE(ret, name, ...) qgl##name = (name##proc *) GLimp_GetProcAddress("gl" #name); if (!qgl##name) { ri.Printf(PRINT_WARNING, "WARNING: OpenGL function 'gl%s' not found\n", #name); glExtFuncMissing = qtrue; }
 		QGL_ARB_vertex_fragment_program_PROCS;
 #undef GLE
 

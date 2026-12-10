@@ -619,6 +619,18 @@ vm_t *VM_Create( const char *module, intptr_t (*systemCalls)(intptr_t *),
 
 	Q_strncpyz(vm->name, module, sizeof(vm->name));
 
+#ifdef __ANDROID__
+	// Quest: Android only loads code from the APK, where the modules are lib<name>_sp.so
+	if ( interpret == VMI_NATIVE ) {
+		vm->dllHandle = Sys_LoadGameDll( va( "lib%s_sp.so", module ), &vm->entryPoint, VM_DllSyscall );
+		if ( vm->dllHandle ) {
+			vm->systemCall = systemCalls;
+			return vm;
+		}
+		Com_Printf( "VM_Create: lib%s_sp.so not found in the APK\n", module );
+	}
+#endif
+
 	do
 	{
 		retval = FS_FindVM(&startSearch, filename, sizeof(filename), module, (interpret == VMI_NATIVE));

@@ -1,0 +1,175 @@
+/*
+===========================================================================
+
+Brutally RealRTCW VR -- Quest (Android) support
+Copyright (C) 2026 RealRTCW-VR contributors
+
+This file is part of RealRTCW-VR, licensed under the GNU GPL v3 or later.
+
+===========================================================================
+*/
+
+// sys_android.c -- where the game files live on the headset, and the mod's own pk3s
+// unpacked from the APK.
+//
+// The player copies their own RealRTCW files (Main, EE, ET, TDA, the custom campaigns)
+// from the PC to /sdcard/BrutallyRealRTCW. The mod's VR pk3s ship inside the APK and are
+// copied to /sdcard/BrutallyRealRTCW/game/main on start when missing or changed, the same
+// layout as the PC download's "game" folder (configs and saves go there too).
+
+#ifdef __ANDROID__
+
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+#include <stdio.h>
+#include <string.h>
+#include <errno.h>
+#include <android/log.h>
+
+#ifdef USE_LOCAL_HEADERS
+#	include "SDL3/SDL.h"
+#else
+#	include <SDL3/SDL.h>
+#endif
+
+#include "../qcommon/q_shared.h"
+#include "../qcommon/qcommon.h"
+
+#define ANDROID_DATA_DIR "/sdcard/BrutallyRealRTCW"
+
+static char androidRoot[MAX_OSPATH];
+static char androidHome[MAX_OSPATH];
+
+static qboolean Android_Writable( const char *dir ) {
+	char probe[MAX_OSPATH];
+	FILE *f;
+
+	mkdir( dir, 0777 );
+	Com_sprintf( probe, sizeof( probe ), "%s/.probe", dir );
+	f = fopen( probe, "wb" );
+	if ( !f ) {
+		return qfalse;
+	}
+	fclose( f );
+	unlink( probe );
+	return qtrue;
+}
+
+static void Android_MkdirTree( const char *path ) {
+	char tmp[MAX_OSPATH];
+	char *p;
+
+	Q_strncpyz( tmp, path, sizeof( tmp ) );
+	for ( p = tmp + 1; *p; p++ ) {
+		if ( *p == '/' ) {
+			*p = 0;
+			mkdir( tmp, 0777 );
+			*p = '/';
+		}
+	}
+	mkdir( tmp, 0777 );
+}
+
+// copies one file out of the APK's assets unless the same size is already there
+static void Android_CopyAsset( const char *asset, const char *dest ) {
+	SDL_IOStream *in;
+	Sint64 size;
+	struct stat st;
+	FILE *out;
+	char buf[65536];
+	size_t n;
+
+	in = SDL_IOFromFile( asset, "rb" );
+	if ( !in ) {
+		__android_log_print( ANDROID_LOG_WARN, "BRRTCW", "asset %s missing: %s", asset, SDL_GetError() );
+		return;
+	}
+	size = SDL_GetIOSize( in );
+	if ( stat( dest, &st ) == 0 && st.st_size == size ) {
+		SDL_CloseIO( in );
+		return;
+	}
+	out = fopen( dest, "wb" );
+	if ( !out ) {
+		__android_log_print( ANDROID_LOG_ERROR, "BRRTCW", "can't write %s: %s", dest, strerror( errno ) );
+		SDL_CloseIO( in );
+		return;
+	}
+	while ( ( n = SDL_ReadIO( in, buf, sizeof( buf ) ) ) > 0 ) {
+		fwrite( buf, 1, n, out );
+	}
+	fclose( out );
+	SDL_CloseIO( in );
+	__android_log_print( ANDROID_LOG_INFO, "BRRTCW", "unpacked %s", dest );
+}
+
+// assets/install.txt lists "asset-path dest-path-under-root" pairs, one a line
+static void Android_UnpackAssets( void ) {
+	SDL_IOStream *in;
+	char *text, *line, *save;
+	Sint64 size;
+
+	in = SDL_IOFromFile( "install.txt", "rb" );
+	if ( !in ) {
+		return;
+	}
+	size = SDL_GetIOSize( in );
+	if ( size <= 0 || size > 65536 ) {
+		SDL_CloseIO( in );
+		return;
+	}
+	text = SDL_malloc( (size_t)size + 1 );
+	SDL_ReadIO( in, text, (size_t)size );
+	text[size] = 0;
+	SDL_CloseIO( in );
+
+	for ( line = strtok_r( text, "\r\n", &save ); line; line = strtok_r( NULL, "\r\n", &save ) ) {
+		char asset[MAX_OSPATH], dest[MAX_OSPATH], full[MAX_OSPATH], dir[MAX_OSPATH];
+		char *slash;
+
+		if ( line[0] == '#' || sscanf( line, "%255s %255s", asset, dest ) != 2 ) {
+			continue;
+		}
+		Com_sprintf( full, sizeof( full ), "%s/%s", androidRoot, dest );
+		Q_strncpyz( dir, full, sizeof( dir ) );
+		slash = strrchr( dir, '/' );
+		if ( slash ) {
+			*slash = 0;
+			Android_MkdirTree( dir );
+		}
+		Android_CopyAsset( asset, full );
+	}
+	SDL_free( text );
+}
+
+void Sys_Android_Init( void ) {
+	const char *external;
+
+	// the shared folder the player copies the game into; the app's own folder if the
+	// "all files" permission wasn't given
+	if ( Android_Writable( ANDROID_DATA_DIR ) ) {
+		Q_strncpyz( androidRoot, ANDROID_DATA_DIR, sizeof( androidRoot ) );
+	} else if ( ( external = SDL_GetAndroidExternalStoragePath() ) != NULL ) {
+		Q_strncpyz( androidRoot, external, sizeof( androidRoot ) );
+	} else {
+		Q_strncpyz( androidRoot, ANDROID_DATA_DIR, sizeof( androidRoot ) );
+	}
+	Com_sprintf( androidHome, sizeof( androidHome ), "%s/game", androidRoot );
+	Android_MkdirTree( androidHome );
+	setenv( "HOME", androidHome, 1 );
+	chdir( androidRoot );
+
+	__android_log_print( ANDROID_LOG_INFO, "BRRTCW", "game files: %s, settings and saves: %s", androidRoot, androidHome );
+	Android_UnpackAssets();
+}
+
+const char *Sys_Android_BasePath( void ) {
+	return androidRoot;
+}
+
+const char *Sys_Android_HomePath( void ) {
+	return androidHome;
+}
+
+#endif // __ANDROID__

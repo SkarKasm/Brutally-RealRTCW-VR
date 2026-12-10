@@ -87,7 +87,11 @@ int CG_VR_GoreQuality( void ) {
 	if ( !vrqRegistered ) {
 		// (the cvar counts down from full detail, so one not set yet, as the menu sees it
 		// before a level has loaded, reads as High)
+		#ifdef __ANDROID__
+		trap_Cvar_Register( &vr_goreQuality, "vr_goreLite", "2", CVAR_ARCHIVE );     // Quest: Low
+#else
 		trap_Cvar_Register( &vr_goreQuality, "vr_goreLite", "0", CVAR_ARCHIVE );
+#endif
 		trap_Cvar_Register( &vr_perfStats, "vr_perfStats", "0", 0 );
 		vrqRegistered = qtrue;
 	}

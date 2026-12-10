@@ -47,6 +47,45 @@ void myglMultiTexCoord2f( GLenum texture, GLfloat s, GLfloat t )
 }
 #endif
 
+#ifdef __ANDROID__
+// Quest: the renderer's desktop OpenGL 1.x runs on the headset's GLES through gl4es
+void *glXGetProcAddress( const char *name );
+void initialize_gl4es( void );
+#endif
+
+/*
+===============
+GLimp_GetProcAddress / GLimp_ExtensionSupported
+===============
+*/
+void *GLimp_GetProcAddress( const char *name ) {
+#ifdef __ANDROID__
+	return glXGetProcAddress( name );
+#else
+	return (void *)SDL_GL_GetProcAddress( name );
+#endif
+}
+
+qboolean GLimp_ExtensionSupported( const char *extension ) {
+#ifdef __ANDROID__
+	const char *list, *start, *where;
+	size_t len = strlen( extension );
+
+	if ( !qglGetString || !len ) {
+		return qfalse;
+	}
+	list = (const char *)qglGetString( GL_EXTENSIONS );
+	for ( start = list; list && ( where = strstr( start, extension ) ) != NULL; start = where + len ) {
+		if ( ( where == list || where[-1] == ' ' ) && ( where[len] == ' ' || where[len] == 0 ) ) {
+			return qtrue;
+		}
+	}
+	return qfalse;
+#else
+	return SDL_GL_ExtensionSupported( extension ) ? qtrue : qfalse;
+#endif
+}
+
 typedef enum
 {
 	RSERR_OK,
@@ -415,7 +454,7 @@ static qboolean GLimp_GetProcAddresses( qboolean fixedFunction ) {
 #ifdef __SDL_NOGETPROCADDR__
 #define GLE( ret, name, ... ) qgl##name = gl#name;
 #else
-#define GLE( ret, name, ... ) qgl##name = (name##proc *) SDL_GL_GetProcAddress("gl" #name); \
+#define GLE( ret, name, ... ) qgl##name = (name##proc *) GLimp_GetProcAddress("gl" #name); \
 	if ( qgl##name == NULL ) { \
 		ri.Printf( PRINT_ALL, "ERROR: Missing OpenGL function %s\n", "gl" #name ); \
 		success = qfalse; \
@@ -810,6 +849,16 @@ static int GLimp_SetMode(int mode, qboolean fullscreen, qboolean noborder, qbool
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 1);
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
 #endif
+#ifdef __ANDROID__
+		// gl4es needs a GLES context under it (GLES 3 for the framebuffer blits)
+		SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+		SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
+		SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);
+		SDL_GL_SetAttribute(SDL_GL_STEREO, 0);
+		fixedFunction = qtrue;
+#endif
 
 		if (!fixedFunction)
 		{
@@ -876,6 +925,16 @@ static int GLimp_SetMode(int mode, qboolean fullscreen, qboolean noborder, qbool
 				SDL_window = NULL;
 				continue;
 			}
+
+#ifdef __ANDROID__
+			{
+				static qboolean gl4esStarted;
+				if ( !gl4esStarted ) {
+					initialize_gl4es();
+					gl4esStarted = qtrue;
+				}
+			}
+#endif
 
 			if ( !GLimp_GetProcAddresses( fixedFunction ) )
 			{
@@ -1028,8 +1087,8 @@ static void GLimp_InitExtensions( qboolean fixedFunction )
 	glConfig.textureCompression = TC_NONE;
 
 	// GL_EXT_texture_compression_s3tc
-	if ( SDL_GL_ExtensionSupported( "GL_ARB_texture_compression" ) &&
-	     SDL_GL_ExtensionSupported( "GL_EXT_texture_compression_s3tc" ) )
+	if ( GLimp_ExtensionSupported( "GL_ARB_texture_compression" ) &&
+	     GLimp_ExtensionSupported( "GL_EXT_texture_compression_s3tc" ) )
 	{
 		if ( r_ext_compressed_textures->value )
 		{
@@ -1049,7 +1108,7 @@ static void GLimp_InitExtensions( qboolean fixedFunction )
 	// GL_S3_s3tc ... legacy extension before GL_EXT_texture_compression_s3tc.
 	if (glConfig.textureCompression == TC_NONE)
 	{
-		if ( SDL_GL_ExtensionSupported( "GL_S3_s3tc" ) )
+		if ( GLimp_ExtensionSupported( "GL_S3_s3tc" ) )
 		{
 			if ( r_ext_compressed_textures->value )
 			{
@@ -1076,7 +1135,7 @@ static void GLimp_InitExtensions( qboolean fixedFunction )
 		ri.Printf( PRINT_ALL, "...using GL_EXT_texture_env_add\n" );
 #else
 		glConfig.textureEnvAddAvailable = qfalse;
-		if ( SDL_GL_ExtensionSupported( "GL_EXT_texture_env_add" ) )
+		if ( GLimp_ExtensionSupported( "GL_EXT_texture_env_add" ) )
 		{
 			if ( r_ext_texture_env_add->integer )
 			{
@@ -1104,8 +1163,8 @@ static void GLimp_InitExtensions( qboolean fixedFunction )
 		//ri.Printf( PRINT_ALL, "...not using GL_ARB_multitexture, %i texture units\n", glConfig.maxActiveTextures );
 		//glConfig.maxActiveTextures=4;
 		qglMultiTexCoord2fARB = myglMultiTexCoord2f;
-		qglActiveTextureARB = SDL_GL_GetProcAddress( "glActiveTexture" );
-		qglClientActiveTextureARB = SDL_GL_GetProcAddress( "glClientActiveTexture" );
+		qglActiveTextureARB = GLimp_GetProcAddress( "glActiveTexture" );
+		qglClientActiveTextureARB = GLimp_GetProcAddress( "glClientActiveTexture" );
 		if ( glConfig.numTextureUnits > 1 )
 		{
 			ri.Printf( PRINT_ALL, "...using GL_ARB_multitexture (%i texture units)\n", glConfig.numTextureUnits );
@@ -1118,13 +1177,13 @@ static void GLimp_InitExtensions( qboolean fixedFunction )
 			ri.Printf( PRINT_ALL, "...not using GL_ARB_multitexture, < 2 texture units\n" );
 		}
 #else
-		if ( SDL_GL_ExtensionSupported( "GL_ARB_multitexture" ) )
+		if ( GLimp_ExtensionSupported( "GL_ARB_multitexture" ) )
 		{
 			if ( r_ext_multitexture->value )
 			{
-				qglMultiTexCoord2fARB = (qglMultiTexCoord2fARB_t) SDL_GL_GetProcAddress( "glMultiTexCoord2fARB" );
-				qglActiveTextureARB = (qglActiveTextureARB_t) SDL_GL_GetProcAddress( "glActiveTextureARB" );
-				qglClientActiveTextureARB = (qglClientActiveTextureARB_t) SDL_GL_GetProcAddress( "glClientActiveTextureARB" );
+				qglMultiTexCoord2fARB = (qglMultiTexCoord2fARB_t) GLimp_GetProcAddress( "glMultiTexCoord2fARB" );
+				qglActiveTextureARB = (qglActiveTextureARB_t) GLimp_GetProcAddress( "glActiveTextureARB" );
+				qglClientActiveTextureARB = (qglClientActiveTextureARB_t) GLimp_GetProcAddress( "glClientActiveTextureARB" );
 
 				if ( qglActiveTextureARB )
 				{
@@ -1156,13 +1215,13 @@ static void GLimp_InitExtensions( qboolean fixedFunction )
 #endif
 
 		// GL_EXT_compiled_vertex_array
-		if ( SDL_GL_ExtensionSupported( "GL_EXT_compiled_vertex_array" ) )
+		if ( GLimp_ExtensionSupported( "GL_EXT_compiled_vertex_array" ) )
 		{
 			if ( r_ext_compiled_vertex_array->value )
 			{
 				ri.Printf( PRINT_ALL, "...using GL_EXT_compiled_vertex_array\n" );
-                qglLockArraysEXT = (qglLockArraysEXT_t) SDL_GL_GetProcAddress( "glLockArraysEXT" );
-				qglUnlockArraysEXT = (qglUnlockArraysEXT_t) SDL_GL_GetProcAddress( "glUnlockArraysEXT" );
+                qglLockArraysEXT = (qglLockArraysEXT_t) GLimp_GetProcAddress( "glLockArraysEXT" );
+				qglUnlockArraysEXT = (qglUnlockArraysEXT_t) GLimp_GetProcAddress( "glUnlockArraysEXT" );
 				if (!qglLockArraysEXT || !qglUnlockArraysEXT)
 				{
 					ri.Error (ERR_FATAL, "bad getprocaddress");
@@ -1180,7 +1239,7 @@ static void GLimp_InitExtensions( qboolean fixedFunction )
 	}
 
 	textureFilterAnisotropic = qfalse;
-	if ( SDL_GL_ExtensionSupported( "GL_EXT_texture_filter_anisotropic" ) )
+	if ( GLimp_ExtensionSupported( "GL_EXT_texture_filter_anisotropic" ) )
 	{
 		if ( r_ext_texture_filter_anisotropic->integer ) {
 			qglGetIntegerv( GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, (GLint *)&maxAnisotropy );
@@ -1205,7 +1264,7 @@ static void GLimp_InitExtensions( qboolean fixedFunction )
 	}
 
 	haveClampToEdge = qfalse;
-	if ( QGL_VERSION_ATLEAST( 1, 2 ) || QGLES_VERSION_ATLEAST( 1, 0 ) || SDL_GL_ExtensionSupported( "GL_SGIS_texture_edge_clamp" ) )
+	if ( QGL_VERSION_ATLEAST( 1, 2 ) || QGLES_VERSION_ATLEAST( 1, 0 ) || GLimp_ExtensionSupported( "GL_SGIS_texture_edge_clamp" ) )
 	{
 		ri.Printf( PRINT_ALL, "...using GL_SGIS_texture_edge_clamp\n" );
 		haveClampToEdge = qtrue;

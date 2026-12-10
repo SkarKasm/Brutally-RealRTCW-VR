@@ -556,7 +556,37 @@ void NET_Steam_SetAdr( netadr_t *a, unsigned long long id ) {
 void NET_Steam_Send( int length, const void *data, netadr_t to ) {}
 qboolean NET_Steam_FakeReceive( netadr_t *from, msg_t *msg ) { return qfalse; }
 void NET_Steam_Frame( void ) {}
-void NET_Steam_Startup( void ) {}
 void NET_Steam_Shutdown( void ) {}
+
+#ifndef DEDICATED
+/*
+==================
+NET_Host_f
+
+Quest and other builds without Steam: "hostcoop [map]" starts a single player co-op game
+that friends join by IP address (connect <address>) on the same network or with port
+27960 open.
+==================
+*/
+static void NET_Host_f( void ) {
+	const char *mod = Cvar_VariableString( "fs_game" );
+	const char *map = Cmd_Argc() > 1 ? Cmd_Argv( 1 ) : !Q_stricmp( mod, "EE" ) ? "ee1" : !mod[0] ? "escape1" : NULL;
+
+	if ( !map ) {
+		Com_Printf( "hostcoop <map>, or start a NEW GAME from the menu with g_spCoop 1\n" );
+		return;
+	}
+
+	Cvar_Set( "dedicated", "0" );
+	Cvar_Set( "g_spCoop", "1" );
+	Cbuf_AddText( va( "wait ; wait ; spmap %s\n", map ) );
+}
+
+void NET_Steam_Startup( void ) {
+	Cmd_AddCommand( "hostcoop", NET_Host_f );
+}
+#else
+void NET_Steam_Startup( void ) {}
+#endif
 
 #endif
