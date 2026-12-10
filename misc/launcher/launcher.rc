@@ -1,0 +1,39 @@
+#include "resource.h"
+#include <winver.h>
+IDI_APP ICON "icon.ico"
+IDR_BG RCDATA "res/bg.jpg"
+IDR_LS_CASTLE RCDATA "res/ls_castle.jpg"
+IDR_LS_CHATEAU RCDATA "res/ls_chateau.jpg"
+IDR_LS_CHURCH RCDATA "res/ls_church.jpg"
+IDR_LS_CRYPT RCDATA "res/ls_crypt1.jpg"
+IDR_LS_ESCAPE RCDATA "res/ls_escape1.jpg"
+IDR_LS_FOREST RCDATA "res/ls_forest.jpg"
+IDR_LS_MALTA RCDATA "res/ls_malta_1.jpg"
+IDR_LS_VILLAGE RCDATA "res/ls_village1.jpg"
+IDR_LS_XLABS RCDATA "res/ls_xlabs.jpg"
+IDR_LOGO RCDATA "res/logo.png"
+IDR_EELOGO RCDATA "res/eelogo.png"
+IDR_BAR RCDATA "res/bar.png"
+IDR_EMBLEM RCDATA "res/emblem.png"
+IDR_FONT RCDATA "res/font.png"
+IDR_FONTDAT RCDATA "res/font.dat"
+1 24 "manifest.xml"
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION 2026,12,10,0
+PRODUCTVERSION 2026,12,10,0
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "FileDescription", "Brutally RealRTCW VR launcher"
+      VALUE "ProductName", "Brutally RealRTCW VR"
+      VALUE "FileVersion", "2026.12.10"
+      VALUE "OriginalFilename", "Brutally RealRTCW VR.exe"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

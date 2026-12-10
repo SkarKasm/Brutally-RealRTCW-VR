@@ -2362,11 +2362,18 @@ static void G_VRX_DropWeapon( gentity_t *e, cast_state_t *cs ) {
 		VectorCopy( e->r.currentOrigin, org );
 		org[2] += 24;
 		VectorSet( vel, crandom() * 80, crandom() * 80, 140 );
+		gentity_t *drop;
 #ifdef VR_NET_HANDS
-		LaunchItem( item, org, vel, e->s.number );
+		drop = LaunchItem( item, org, vel, e->s.number );
 #else
-		LaunchItem( item, org, vel );
+		drop = LaunchItem( item, org, vel );
 #endif
+		// kept, as SP keeps a dead man's gun (TossClientWeapons): it went after 30 s, and his
+		// death later drops nothing else (his hand is empty by then)
+		if ( drop ) {
+			drop->think = NULL;
+			drop->nextthink = 0;
+		}
 	}
 	memset( e->client->ps.weapons, 0, sizeof( e->client->ps.weapons ) );
 	e->client->ps.weapon = WP_NONE;
@@ -2447,6 +2454,32 @@ static void G_VRX_DisarmItemFree( int n ) {
 	}
 }
 
+// the gun he dropped when disarmed, left for good (he died, gave up or lost the arm before he
+// had it back): a normal dropped weapon now, for anyone to take, and kept as SP keeps a dead
+// man's gun. Before, it stayed untouchable (no touch, no contents) and his death dropped nothing
+// else (his hand was empty), so the gun under a body couldn't be picked up.
+static void G_VRX_DisarmItemRelease( int n ) {
+	int k = vrxDisarmItem[n];
+
+	vrxDisarmItem[n] = 0;
+	if ( k > 0 && k < MAX_GENTITIES ) {
+		gentity_t *it = &g_entities[k];
+		if ( it->inuse && it->s.eType == ET_ITEM && it->damage == VRX_DISARM_MARK + n ) {
+			it->damage = 0;
+			it->touch = Touch_Item_Auto;
+			it->r.contents = CONTENTS_TRIGGER | CONTENTS_ITEM;
+			if ( g_gametype.integer == GT_SURVIVAL ) {
+				it->think = G_FreeEntity;
+				it->nextthink = level.time + 100000;
+			} else {
+				it->think = NULL;
+				it->nextthink = 0;
+			}
+			trap_LinkEntity( it );
+		}
+	}
+}
+
 static void G_VRX_Disarm( gentity_t *targ ) {
 	cast_state_t *cs = AICast_GetCastState( targ->s.number );
 	gitem_t *item;
@@ -2504,12 +2537,14 @@ static void G_VRX_DisarmFrame( void ) {
 			continue;
 		}
 		if ( !e->inuse || !e->client || !e->aiCharacter || e->health <= 0 ) {
-			// dead: it stays where it fell a while (his weapons come back with him, G_VRX_Revive)
+			// dead: it stays where it fell, for the taking (his weapons come back with him, G_VRX_Revive)
+			G_VRX_DisarmItemRelease( n );
 			vrxDisarmed[n] = 0;
 			vrxPickupAt[n] = 0;
 			continue;
 		}
 		if ( G_VRX_GoreBits( e ) & ( VRX_GB_SURRENDER | VRX_GB_CRIPPLED ) ) {
+			G_VRX_DisarmItemRelease( n );
 			vrxDisarmed[n] = 0;     // given up, or an arm off: he's done with it
 			vrxPickupAt[n] = 0;
 			continue;

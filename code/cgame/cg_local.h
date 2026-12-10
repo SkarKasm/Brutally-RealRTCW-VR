@@ -1868,6 +1868,7 @@ void CG_VR_CutsceneView( vec3_t origin, vec3_t angles );
 void CG_VR_WeaponPose( int weapon, vec3_t origin, vec3_t axis[3] );
 void CG_VR_SetMuzzle( const vec3_t muzzle );
 void CG_VR_MuzzleFallback( int weapon, const refEntity_t *parent, refEntity_t *flash );
+void CG_VR_SightOrigin( int weapon, const refEntity_t *parent, vec3_t inOut );
 void CG_VR_AddReticle( void );
 void CG_VR_AddPointer( void );
 void CG_VR_AddHands( void );

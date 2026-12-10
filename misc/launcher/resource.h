@@ -1,0 +1,17 @@
+#define IDI_APP 1
+#define IDR_BG 101
+#define IDR_LS_CASTLE 102
+#define IDR_LS_CHATEAU 103
+#define IDR_LS_CHURCH 104
+#define IDR_LS_CRYPT 105
+#define IDR_LS_ESCAPE 106
+#define IDR_LS_FOREST 107
+#define IDR_LS_MALTA 108
+#define IDR_LS_VILLAGE 109
+#define IDR_LS_XLABS 110
+#define IDR_LOGO 120
+#define IDR_EELOGO 121
+#define IDR_BAR 122
+#define IDR_EMBLEM 123
+#define IDR_FONT 130
+#define IDR_FONTDAT 131

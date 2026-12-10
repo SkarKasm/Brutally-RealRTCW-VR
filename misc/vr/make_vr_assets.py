@@ -451,7 +451,15 @@ SIGHTS_UNSURE = {"weapons/g43.weap", "weapons/vanilla/g43.weap", "weapons/m1gara
                  "weapons/mosin.weap"}
 # set by hand where the search is off: the Luger's toggle knobs pull its rear sight sideways
 # (in game the dot sat a little right of the sights with no turn, far left with the measured 4)
-SIGHTS_SET = {"weapons/luger.weap": (-0.7, -1.0), "weapons/luger_silenced.weap": (-0.7, -1.0)}
+# Measured by hand (December 10) from the rear sight's notch / aperture to the front sight's
+# top, where the search took a receiver, bolt or stock for the rear sight and missed by 2-3
+# degrees (the dot sat well off the sights): peep sights aim through the hole (top - 0.8),
+# notches through the notch (top - 0.3)
+SIGHTS_SET = {"weapons/luger.weap": (-0.7, -1.0), "weapons/luger_silenced.weap": (-0.7, -1.0),
+              "weapons/m1garand.weap": (-1.9, -0.2), "weapons/m7.weap": (-1.9, -0.2),
+              "weapons/mosin.weap": (-2.5, -0.3), "weapons/g43.weap": (-0.9, 1.1),
+              "weapons/mg42m.weap": (-0.2, 1.3), "weapons/mauser.weap": (1.2, -1.0)}
+# the front sight's top in the hands model's space, where the shots start (cg_vr.c vrSights)
 # a silencer hides the front sight: the plain gun's sights
 SIGHTS_FROM = {"weapons/luger_silenced.weap": "weapons/luger.weap"}
 

@@ -37,13 +37,13 @@ Download it below or from ModDB. This repository also holds the full source.
 
 ## Download
 
-**[Download the latest version (November 16 update)](https://github.com/SkarKasm/Brutally-RealRTCW-VR/raw/main/download/Brutally_RealRTCW_VR_Complete_2026-11-16.zip)** · [What's new](download/CHANGES_2026-11-16.md)
+**[Download the latest version (December 10 update)](https://github.com/SkarKasm/Brutally-RealRTCW-VR/raw/main/download/Brutally_RealRTCW_VR_Complete_2026-12-10.zip)** · [What's new](download/CHANGES_2026-12-10.md)
 
-Single player, single player co-op and the classic co-op mode in one zip. New: physical hit reactions, new blood, knife gore, a hand alignment mode in VR and a Hand Editor for posing the hands on each gun.
+Single player, single player co-op and the classic co-op mode in one zip, with a new launcher (**Brutally RealRTCW VR.exe**) styled after RealRTCW's own menu. Fixes treasure and secrets counting hundreds of times, guns under dead enemies you couldn't pick up, the knife on downed enemies, tracers, and shots and the aiming dot now follow the iron sights.
 
-**[VR performance patch (November 17)](https://github.com/SkarKasm/Brutally-RealRTCW-VR/raw/main/download/Brutally_RealRTCW_VR_VR-Performance-Patch_2026-11-17.zip)** · [What it does](download/CHANGES_2026-11-17-vr-performance.md): a separate small download for the November 16 update. It makes the new gore cheaper in VR without changing the look, and adds a **Gore detail (VR speed)** option (High, Medium, Low) in Gore & Extras.
+All builds, with notes, are also on the [Releases page](https://github.com/SkarKasm/Brutally-RealRTCW-VR/releases).
 
-Older builds: [October 18](https://github.com/SkarKasm/Brutally-RealRTCW-VR/raw/main/download/Brutally_RealRTCW_VR_SP_2026-10-18.zip) ([notes](download/CHANGES_2026-10-18.md)) · [October 24 co-op test](https://github.com/SkarKasm/Brutally-RealRTCW-VR/raw/main/download/Brutally_RealRTCW_VR_Complete_2026-10-24_SP-coop-test.zip) ([notes](download/CHANGES_2026-10-24.md))
+Older builds: [November 16](https://github.com/SkarKasm/Brutally-RealRTCW-VR/raw/main/download/Brutally_RealRTCW_VR_Complete_2026-11-16.zip) ([notes](download/CHANGES_2026-11-16.md)) and its [VR performance patch (November 17)](https://github.com/SkarKasm/Brutally-RealRTCW-VR/raw/main/download/Brutally_RealRTCW_VR_VR-Performance-Patch_2026-11-17.zip) ([notes](download/CHANGES_2026-11-17-vr-performance.md)) · [October 18](https://github.com/SkarKasm/Brutally-RealRTCW-VR/raw/main/download/Brutally_RealRTCW_VR_SP_2026-10-18.zip) ([notes](download/CHANGES_2026-10-18.md)) · [October 24 co-op test](https://github.com/SkarKasm/Brutally-RealRTCW-VR/raw/main/download/Brutally_RealRTCW_VR_Complete_2026-10-24_SP-coop-test.zip) ([notes](download/CHANGES_2026-10-24.md))
 
 Also on ModDB.
 
@@ -54,7 +54,7 @@ Also on ModDB.
 1. Install RealRTCW from Steam.
 2. Download the zip above or from ModDB.
 3. Extract it into your RealRTCW folder (normally `...\steamapps\common\RealRTCW`) and overwrite when asked.
-4. Start `RealRTCW VR.bat`, or `RealRTCW (no VR).bat` for flatscreen. Cursed Sands and Enemy Territory Single-Player each have their own two launchers.
+4. Start **Brutally RealRTCW VR.exe** in your RealRTCW folder. Pick what to play, choose **VR HEADSET** or **MONITOR**, and press **PLAY**. You can delete the old `.bat` and `.cmd` launchers from earlier versions.
 
 Your saves and settings are kept.
 

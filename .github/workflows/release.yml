@@ -1,0 +1,59 @@
+# Makes a GitHub release for every build zip in download/ that doesn't have one yet.
+#
+# To publish a new version: put the zip in download/ named like
+#   Brutally_RealRTCW_VR_Complete_2026-12-10.zip
+# and its notes next to it as download/CHANGES_2026-12-10.md, then push to main.
+# This makes the release "v2026.12.10" with the notes as its text and the zip attached,
+# and marks the newest build as Latest. You can also run it by hand: Actions tab,
+# "Make releases", Run workflow.
+name: Make releases
+
+on:
+  push:
+    branches: [main]
+    paths: ['download/*.zip', 'download/CHANGES_*.md', '.github/workflows/release.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: releases
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+      - name: Create missing releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          months=(January February March April May June July August September October November December)
+          # oldest first, so the newest ends up as Latest
+          zips=$(ls download/*.zip | sed -E 's/.*_([0-9]{4}-[0-9]{2}-[0-9]{2}).*/\1 &/' | sort | cut -d' ' -f2-)
+          newest=$(echo "$zips" | tail -n 1)
+          for zip in $zips; do
+            name=$(basename "$zip" .zip)
+            date=$(echo "$name" | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}') || continue
+            rest=$(echo "$name" | sed -E "s/.*${date}_?//" | tr 'A-Z' 'a-z')
+            kind=$(echo "$name" | sed -E "s/^Brutally_RealRTCW_VR_//; s/_?${date}.*//" | tr 'A-Z_' 'a-z-')
+            tag="v${date//-/.}"
+            case "$kind" in complete|sp|"") ;; *) tag="$tag-$kind" ;; esac
+            [ -n "$rest" ] && tag="$tag-$rest"
+            if gh release view "$tag" >/dev/null 2>&1; then
+              echo "$tag already released"; continue
+            fi
+            y=${date:0:4}; m=$((10#${date:5:2})); d=$((10#${date:8:2}))
+            title="Brutally RealRTCW VR, ${months[$((m-1))]} $d, $y"
+            [ "$tag" != "v${date//-/.}" ] && title="$title ($(echo "${tag#v${date//-/.}-}" | tr - " "))"
+            notes=$(ls download/CHANGES_${date}*.md 2>/dev/null | head -n 1 || true)
+            if [ -n "$notes" ]; then cp "$notes" notes.md; else echo "Unzip into your RealRTCW folder." > notes.md; fi
+            latest=false; [ "$zip" = "$newest" ] && latest=true
+            echo "Releasing $tag from $zip (latest: $latest)"
+            gh release create "$tag" "$zip" --target "$GITHUB_SHA" --title "$title" --notes-file notes.md --latest=$latest
+          done

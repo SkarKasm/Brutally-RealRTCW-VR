@@ -1060,6 +1060,13 @@ static void G_VR_HandTouchItems( gentity_t *ent ) {
 			if ( !e->inuse || e->s.eType != ET_ITEM || !e->r.linked || !e->item || e->touch != Touch_Item_Auto ) {
 				continue;
 			}
+			// a picked-up item stays linked, invisible and untouchable (contents 0, SVF_NOCLIENT)
+			// in single player: the body can't touch it again, so the hand mustn't either (it was
+			// picked up again every frame the hand stayed there: hundreds of treasures, or health
+			// and ammo given over and over)
+			if ( ( e->r.svFlags & SVF_NOCLIENT ) || ( e->flags & FL_NODRAW ) || !e->r.contents ) {
+				continue;
+			}
 			if ( G_VR_ReachDist( ent, hand, e->r.absmin, e->r.absmax ) <= VR_HAND_TOUCH ) {
 				memset( &tr, 0, sizeof( tr ) );
 				e->touch( e, ent, &tr );

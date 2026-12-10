@@ -138,10 +138,12 @@ void G_VR_KnifeStab( gentity_t *ent ) {
 
 	if ( speed >= VR_KNIFE_SPEED && now >= *nextHitTime ) {
 		// the swept path of the tip, then the blade itself
-		trap_Trace( &tr, lastTip, NULL, NULL, tip, ent->s.number, MASK_SHOT );
+		// (as bullets are: a man down or staggering is cut where his body is drawn, not by the
+		// man-high box left where he fell, so a downed enemy can be finished with the knife)
+		G_VRX_ShotTrace( &tr, lastTip, tip, ent->s.number, MASK_SHOT );
 		if ( tr.fraction == 1.0f ) {
 			VectorMA( hand, 2.0f, fwd, base );
-			trap_Trace( &tr, base, NULL, NULL, tip, ent->s.number, MASK_SHOT );
+			G_VRX_ShotTrace( &tr, base, tip, ent->s.number, MASK_SHOT );
 		}
 		if ( tr.fraction < 1.0f && !( tr.surfaceFlags & SURF_NOIMPACT ) ) {
 			G_KnifeHit( ent, &tr );
