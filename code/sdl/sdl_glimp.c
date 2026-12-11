@@ -47,7 +47,7 @@ void myglMultiTexCoord2f( GLenum texture, GLfloat s, GLfloat t )
 }
 #endif
 
-#ifdef __ANDROID__
+#ifdef USE_GL4ES
 // Quest: the renderer's desktop OpenGL 1.x runs on the headset's GLES through gl4es
 void *glXGetProcAddress( const char *name );
 void initialize_gl4es( void );
@@ -59,7 +59,7 @@ GLimp_GetProcAddress / GLimp_ExtensionSupported
 ===============
 */
 void *GLimp_GetProcAddress( const char *name ) {
-#ifdef __ANDROID__
+#ifdef USE_GL4ES
 	return glXGetProcAddress( name );
 #else
 	return (void *)SDL_GL_GetProcAddress( name );
@@ -67,7 +67,7 @@ void *GLimp_GetProcAddress( const char *name ) {
 }
 
 qboolean GLimp_ExtensionSupported( const char *extension ) {
-#ifdef __ANDROID__
+#ifdef USE_GL4ES
 	const char *list, *start, *where;
 	size_t len = strlen( extension );
 
@@ -849,7 +849,7 @@ static int GLimp_SetMode(int mode, qboolean fullscreen, qboolean noborder, qbool
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 1);
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
 #endif
-#ifdef __ANDROID__
+#ifdef USE_GL4ES
 		// gl4es needs a GLES context under it (GLES 3 for the framebuffer blits)
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -926,7 +926,7 @@ static int GLimp_SetMode(int mode, qboolean fullscreen, qboolean noborder, qbool
 				continue;
 			}
 
-#ifdef __ANDROID__
+#ifdef USE_GL4ES
 			{
 				static qboolean gl4esStarted;
 				if ( !gl4esStarted ) {

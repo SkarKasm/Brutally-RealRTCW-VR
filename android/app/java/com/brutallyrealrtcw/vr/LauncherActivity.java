@@ -144,6 +144,11 @@ public class LauncherActivity extends Activity {
 			status.setText("Copy RealRTCW's \"Main\" folder (and EE, ET, TDA if you have them) from your PC's "
 				+ "RealRTCW folder to " + DATA_DIR + " on the headset, then come back.");
 			status.setTextColor(Color.YELLOW);
+		} else if (!new File(main.isDirectory() ? main : new File(DATA_DIR, "main"), "pak0.pk3").exists()) {
+			status.setText("RealRTCW's files are there, but not the original game's paks. Copy pak0.pk3 and "
+				+ "sp_pak1.pk3 to sp_pak4.pk3 from your PC's \"Return to Castle Wolfenstein\\Main\" folder into "
+				+ DATA_DIR + "/Main.");
+			status.setTextColor(Color.YELLOW);
 		} else {
 			status.setText("Game files found in " + DATA_DIR + ".");
 			status.setTextColor(Color.GREEN);

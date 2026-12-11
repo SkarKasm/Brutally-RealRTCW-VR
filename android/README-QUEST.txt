@@ -37,6 +37,10 @@ Install
       TDA                       (The Dark Army: Uprising, from the Steam Workshop folder)
    Any custom campaign folder can go there too.
    With adb:  adb push "C:\...\RealRTCW\Main" /sdcard/BrutallyRealRTCW/
+   Then also copy the original game's paks into that same BrutallyRealRTCW/Main folder:
+   from Steam\steamapps\common\Return to Castle Wolfenstein\Main copy
+      pak0.pk3, sp_pak1.pk3, sp_pak2.pk3, sp_pak3.pk3, sp_pak4.pk3
+   (on the PC RealRTCW finds these by itself through Steam; on the headset it can't).
 4. Start the app again and pick what to play. The game starts in VR.
 
 The mod's own VR files are unpacked by the app into BrutallyRealRTCW/game, where your

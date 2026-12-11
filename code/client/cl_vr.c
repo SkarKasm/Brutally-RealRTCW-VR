@@ -30,7 +30,13 @@ Parts of the OpenXR setup follow the structure of DrBeef's JKXR / RTCWQuest
 
 #include "client.h"
 
-#if defined( _WIN32 ) || defined( __ANDROID__ )
+// the headset's GLES path: standalone Quest, and the Linux test build against a simulated
+// headset (QUEST_SIM) that runs the same code on a desktop
+#if defined( __ANDROID__ ) || defined( QUEST_SIM )
+#define VR_GLES
+#endif
+
+#if defined( _WIN32 ) || defined( VR_GLES )
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -64,7 +70,7 @@ typedef void *HMODULE;
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 
-#ifdef __ANDROID__
+#ifdef VR_GLES
 // the desktop names used below, mapped to the GLES binding
 #define XR_KHR_OPENGL_ENABLE_EXTENSION_NAME         XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME
 #define XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_KHR          XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR
@@ -120,7 +126,7 @@ static PFNGLBINDFRAMEBUFFER qglBindFramebuffer;
 static PFNGLFRAMEBUFFERTEXTURE2D qglFramebufferTexture2D;
 static PFNGLCHECKFRAMEBUFFERSTATUS qglCheckFramebufferStatus;
 static PFNGLDISABLE qglDisable;
-#ifdef __ANDROID__
+#ifdef VR_GLES
 /*
 The renderer's GL goes through gl4es, which tracks framebuffers itself: the swapchain
 framebuffers are made and bound through gl4es (so the renderer can draw and blit into
@@ -547,6 +553,17 @@ static qboolean VR_LoadLoader( void ) {
 	lii.applicationContext = vrActivity;
 	if ( XR_FAILED( initLoader( (const XrLoaderInitInfoBaseHeaderKHR *)&lii ) ) ) {
 		Com_Printf( "VR: xrInitializeLoaderKHR failed\n" );
+		return qfalse;
+	}
+#elif defined( QUEST_SIM )
+	xr.loader = dlopen( "libopenxr_loader.so.1", RTLD_NOW | RTLD_LOCAL );
+	if ( !xr.loader ) {
+		Com_Printf( "VR: no OpenXR loader (%s)\n", dlerror() );
+		return qfalse;
+	}
+	qxrGetInstanceProcAddr = (PFN_xrGetInstanceProcAddr)dlsym( xr.loader, "xrGetInstanceProcAddr" );
+	if ( !qxrGetInstanceProcAddr ) {
+		Com_Printf( "VR: OpenXR loader has no xrGetInstanceProcAddr\n" );
 		return qfalse;
 	}
 #else
@@ -1025,7 +1042,7 @@ static qboolean VR_CreateSwapchain( vrSwapchain_t *sc, int width, int height ) {
 	qglGenFramebuffers( sc->imageCount, sc->fbos );
 	for ( i = 0; i < sc->imageCount; i++ ) {
 		qglBindFramebuffer( GL_FRAMEBUFFER, sc->fbos[i] );
-#ifdef __ANDROID__
+#ifdef VR_GLES
 		qglesFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sc->images[i].image, 0 );
 		if ( qglesCheckFramebufferStatus( GL_FRAMEBUFFER ) != GL_FRAMEBUFFER_COMPLETE ) {
 #else
@@ -1063,7 +1080,7 @@ static GLuint VR_AcquireSwapchain( vrSwapchain_t *sc ) {
 		return 0;
 	}
 	sc->acquired = qtrue;
-#ifdef __ANDROID__
+#ifdef VR_GLES
 	// the game writes gamma encoded colour into the sRGB swapchain: keep the driver from
 	// encoding it a second time
 	qglesDisable( GL_FRAMEBUFFER_SRGB );
@@ -1075,7 +1092,7 @@ static void VR_ReleaseSwapchain( vrSwapchain_t *sc ) {
 	XrSwapchainImageReleaseInfo ri = { XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
 
 	if ( sc->acquired ) {
-#ifdef __ANDROID__
+#ifdef VR_GLES
 		{
 			// gl4es may still hold drawing back: hand it all to the driver before the
 			// runtime takes the image
@@ -1186,7 +1203,7 @@ Called once the renderer has created its window and GL context.
 */
 static void VR_InitSession( void ) {
 	XrGraphicsRequirementsOpenGLKHR req = { XR_TYPE_GRAPHICS_REQUIREMENTS_OPENGL_KHR };
-#ifdef __ANDROID__
+#ifdef VR_GLES
 	XrGraphicsBindingOpenGLESAndroidKHR binding = { XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR };
 	EGLint configId = 0, numConfigs = 0;
 	EGLint configAttribs[] = { EGL_CONFIG_ID, 0, EGL_NONE };
@@ -1207,7 +1224,7 @@ static void VR_InitSession( void ) {
 	// mandatory before xrCreateSession
 	qxrGetOpenGLGraphicsRequirementsKHR( xr.instance, xr.systemId, &req );
 
-#ifdef __ANDROID__
+#ifdef VR_GLES
 	binding.display = eglGetCurrentDisplay();
 	binding.context = eglGetCurrentContext();
 	if ( binding.display == EGL_NO_DISPLAY || binding.context == EGL_NO_CONTEXT ) {
@@ -1494,7 +1511,7 @@ void CL_VR_Shutdown( void ) {
 		xr.instance = XR_NULL_HANDLE;
 	}
 	if ( xr.loader ) {
-#ifdef __ANDROID__
+#ifdef VR_GLES
 		dlclose( xr.loader );
 #else
 		FreeLibrary( xr.loader );
@@ -3217,7 +3234,7 @@ qboolean CL_VR_RenderFrame( void ) {
 
 	// 1 = left eye in game, the UI panel in menus; 2 = always the UI layer
 	mirror = vr_mirror->integer;
-#ifdef __ANDROID__
+#ifdef VR_GLES
 	mirror = 0;     // no monitor on the headset
 #endif
 
