@@ -1,0 +1,19 @@
+// menu, a full game restart (what the Add-ons menu does), then Escape and a test corpse
+sleep 40
+snap
+game_restart
+sleep 30
+snap
+devmap escape1
+sleep 50
+press /user/hand/right/input/trigger/value 1 8
+sleep 4
+press /user/hand/right/input/trigger/value 1 8
+sleep 4
+snap
+god
+notarget
+set vr_ragdolls 2
+vrtestbody
+sleep 3
+snap

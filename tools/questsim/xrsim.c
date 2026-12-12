@@ -13,6 +13,11 @@
  *                            what: an OpenXR input path, e.g. /user/hand/right/input/trigger/value,
  *                            or head.yaw / head.pitch / head.x / head.y / head.z (degrees / metres),
  *                            or right.x right.y right.z left.x ... (hand position, metres, play space)
+ *
+ * While running (checked every frame, in XRSIM_OUT):
+ *   snap                     create it to capture the next frame (it is removed)
+ *   input                    lines appended here are added to the script, starting next frame:
+ *                            <what> <value> <frames>
  */
 #define XR_USE_PLATFORM_ANDROID
 #define XR_USE_GRAPHICS_API_OPENGL_ES
@@ -28,6 +33,48 @@
 #include <math.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <dlfcn.h>
+#include <unistd.h>
+
+// The game links gl4es, which exports desktop-GL names (glGenTextures, ...) into the global
+// symbol scope. A real Quest runtime never sees those; it talks to the driver directly. So the
+// simulator takes its GLES entry points straight from the system GLES library, kept local.
+#define XS_GL_FUNCS(X) \
+	X( void, glBindFramebuffer, ( GLenum, GLuint ) ) \
+	X( void, glBindTexture, ( GLenum, GLuint ) ) \
+	X( void, glDeleteFramebuffers, ( GLsizei, const GLuint * ) ) \
+	X( void, glFramebufferTexture2D, ( GLenum, GLenum, GLenum, GLuint, GLint ) ) \
+	X( void, glGenFramebuffers, ( GLsizei, GLuint * ) ) \
+	X( void, glGenTextures, ( GLsizei, GLuint * ) ) \
+	X( GLenum, glGetError, ( void ) ) \
+	X( void, glGetIntegerv, ( GLenum, GLint * ) ) \
+	X( const GLubyte *, glGetString, ( GLenum ) ) \
+	X( void, glPixelStorei, ( GLenum, GLint ) ) \
+	X( void, glReadPixels, ( GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void * ) ) \
+	X( void, glTexStorage2D, ( GLenum, GLsizei, GLenum, GLsizei, GLsizei ) )
+#define XS_DECL( ret, name, args ) static ret ( *xs_##name ) args;
+XS_GL_FUNCS( XS_DECL )
+static int xs_LoadGL( void ) {
+	static void *lib;
+	if ( lib ) return 1;
+	lib = dlopen( "libGLESv2.so.2", RTLD_NOW | RTLD_LOCAL );
+	if ( !lib ) return 0;
+#define XS_LOAD( ret, name, args ) xs_##name = ( ret ( * ) args )dlsym( lib, #name ); if ( !xs_##name ) return 0;
+	XS_GL_FUNCS( XS_LOAD )
+	return 1;
+}
+#define glBindFramebuffer xs_glBindFramebuffer
+#define glBindTexture xs_glBindTexture
+#define glDeleteFramebuffers xs_glDeleteFramebuffers
+#define glFramebufferTexture2D xs_glFramebufferTexture2D
+#define glGenFramebuffers xs_glGenFramebuffers
+#define glGenTextures xs_glGenTextures
+#define glGetError xs_glGetError
+#define glGetIntegerv xs_glGetIntegerv
+#define glGetString xs_glGetString
+#define glPixelStorei xs_glPixelStorei
+#define glReadPixels xs_glReadPixels
+#define glTexStorage2D xs_glTexStorage2D
 
 #define EXPORT __attribute__((visibility("default")))
 #define MAX_PATHS 1024
@@ -257,6 +304,7 @@ static XrResult XRAPI_CALL x_CreateSession( XrInstance i, const XrSessionCreateI
 	const XrGraphicsBindingOpenGLESAndroidKHR *b = ci->next;
 	if ( !b || b->type != XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR ) { LOG( "xrCreateSession: no GLES binding\n" ); return XR_ERROR_GRAPHICS_DEVICE_INVALID; }
 	if ( !b->display || !b->context || !b->config ) { LOG( "xrCreateSession: binding incomplete display=%p config=%p context=%p\n", b->display, b->config, b->context ); return XR_ERROR_GRAPHICS_DEVICE_INVALID; }
+	if ( !xs_LoadGL() ) { LOG( "xrCreateSession: can't load libGLESv2.so.2: %s\n", dlerror() ); return XR_ERROR_RUNTIME_FAILURE; }
 	LOG( "xrCreateSession: GLES %s, display %p config %p context %p\n", (const char *)glGetString( GL_VERSION ), b->display, b->config, b->context );
 	*s = (XrSession)(uintptr_t)1;
 	Push( XR_SESSION_STATE_IDLE ); Push( XR_SESSION_STATE_READY );
@@ -324,6 +372,29 @@ static XrResult XRAPI_CALL x_EndFrame( XrSession s, const XrFrameEndInfo *fe ) {
 	frameNum++;
 	if ( captureEvery && frameNum % captureEvery == 0 ) cap = 1;
 	for ( k = 0; k < numCaptures; k++ ) if ( captures[k] == frameNum ) cap = 1;
+	{
+		// a test script can ask for a capture at a moment of its choosing: touch <out>/snap
+		static char trig[600];
+		if ( !trig[0] ) snprintf( trig, sizeof( trig ), "%s/snap", outDir );
+		if ( unlink( trig ) == 0 ) cap = 1;
+	}
+	{
+		// and press buttons or move sticks live: <out>/input holds "<what> <value> <frames>" lines
+		static char inp[600];
+		FILE *f;
+		if ( !inp[0] ) snprintf( inp, sizeof( inp ), "%s/input", outDir );
+		if ( ( f = fopen( inp, "r" ) ) ) {
+			char what[128]; float v; int n;
+			while ( fscanf( f, "%127s %f %d", what, &v, &n ) == 3 ) {
+				script_t *sl = &script[numScript < MAX_SCRIPT ? numScript++ : MAX_SCRIPT - 1];
+				sl->from = frameNum + 1; sl->to = frameNum + n; sl->value = v;
+				snprintf( sl->what, sizeof( sl->what ), "%s", what );
+				LOG( "frame %ld: input %s = %.2f for %d frames\n", frameNum, what, v, n );
+			}
+			fclose( f );
+			unlink( inp );
+		}
+	}
 	if ( !fpsStart ) fpsStart = NowNs();
 	if ( ++fpsFrames == 100 ) { LOG( "frame %ld: %.1f frames/s (software GPU, not the Quest's speed)\n", frameNum, 100e9 / ( NowNs() - fpsStart ) ); fpsStart = NowNs(); fpsFrames = 0; }
 	for ( l = 0; l < fe->layerCount; l++ ) {

@@ -200,6 +200,14 @@ serverStatus_t cl_serverStatusList[MAX_SERVERSTATUSREQUESTS];
 
 static int noGameRestart = qfalse;
 
+#ifdef USE_GL4ES
+// RealRTCW-VR (Quest): gl4es keeps its state per GL context and cannot follow the game to a
+// new one, and the OpenXR swapchains belong to that context too. So on gl4es the window, the
+// GL context and the VR session stay until the game quits: vid_restart and game_restart only
+// reload the renderer's resources, the way a map change does.
+static qboolean cl_quitting = qfalse;
+#endif
+
 extern void SV_BotFrame( int time );
 void CL_CheckForResend( void );
 void CL_ShowIP_f( void );
@@ -3306,11 +3314,19 @@ CL_ShutdownRef
 ============
 */
 void CL_ShutdownRef( void ) {
+#ifdef USE_GL4ES
+	const qboolean destroyWindow = cl_quitting;     // see cl_quitting
+#else
+	const qboolean destroyWindow = qtrue;
+#endif
+
 	// RealRTCW-VR: the session's swapchains live in the GL context that is about to go
-	CL_VR_ShutdownSession();
+	if ( destroyWindow ) {
+		CL_VR_ShutdownSession();
+	}
 
 	if ( re.Shutdown ) {
-		re.Shutdown( qtrue );
+		re.Shutdown( destroyWindow );
 	}
 
 	memset( &re, 0, sizeof( re ) );
@@ -3991,6 +4007,9 @@ void CL_Shutdown( char *finalmsg, qboolean disconnect, qboolean quit ) {
 	recursive = qtrue;
 
 	noGameRestart = quit;
+#ifdef USE_GL4ES
+	cl_quitting = quit;
+#endif
 
 	if(disconnect)
 		CL_Disconnect(qtrue);
@@ -3998,6 +4017,9 @@ void CL_Shutdown( char *finalmsg, qboolean disconnect, qboolean quit ) {
 	CL_ClearMemory(qtrue);
 	CL_Snd_Shutdown();
 
+#ifdef USE_GL4ES
+	if ( quit )             // otherwise kept for the CL_Init that follows (see cl_quitting)
+#endif
 	CL_VR_Shutdown();       // RealRTCW-VR, after the renderer is gone
 
 	Cmd_RemoveCommand( "cmd" );

@@ -1,0 +1,30 @@
+// with the map on the command line: run_sim.sh ragdoll 120 +set com_introplayed 1 +devmap escape1
+// (presses the trigger twice to leave the briefing, then makes two test corpses)
+sleep 62
+press /user/hand/right/input/trigger/value 1 8
+sleep 4
+press /user/hand/right/input/trigger/value 1 8
+sleep 4
+snap
+viewpos
+god
+notarget
+set vr_ragdolls 2
+set vr_log 1
+sleep 2
+snap
+vrtestbody
+sleep 1
+snap
+sleep 2
+snap
+sleep 3
+snap
+vrtestbody blast
+sleep 1
+snap
+sleep 2
+snap
+sleep 4
+snap
+viewpos

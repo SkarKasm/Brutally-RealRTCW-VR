@@ -209,10 +209,18 @@ matching this renderer's pre-\r_fbo behavior) if the ARB program didn't compile.
 */
 void FBO_PostProcess( void )
 {
+#ifdef USE_GL4ES
+	// gl4es has no ARB programs, and its glBlitFramebuffer is a quad drawn with a viewport
+	// the size of the target FBO as gl4es knows it. A headset swapchain image is attached
+	// to its FBO behind gl4es's back, so gl4es thinks that FBO is 0x0 and the blit draws
+	// nothing. Draw the quad here instead, with the renderer's own viewport.
+	const qboolean useProgram = arbProgramsReady;
+#else
 	if ( !arbProgramsReady ) {
 		FBO_FastBlit( tr.mainFbo, NULL, GL_COLOR_BUFFER_BIT, GL_NEAREST );
 		return;
 	}
+#endif
 
 	FBO_Bind( NULL );
 
@@ -224,8 +232,13 @@ void FBO_PostProcess( void )
 	GL_SelectTexture( 0 );
 	GL_Bind( (image_t *)tr.mainFbo->colorImage );
 
-	ARB_ProgramEnable( 0, arbPrograms[ GAMMA_FRAGMENT ] );
-	qglProgramLocalParameter4fARB( GL_FRAGMENT_PROGRAM_ARB, 0, tr.invGamma, tr.invGamma, tr.invGamma, 1.0f );
+#ifdef USE_GL4ES
+	if ( useProgram )
+#endif
+	{
+		ARB_ProgramEnable( 0, arbPrograms[ GAMMA_FRAGMENT ] );
+		qglProgramLocalParameter4fARB( GL_FRAGMENT_PROGRAM_ARB, 0, tr.invGamma, tr.invGamma, tr.invGamma, 1.0f );
+	}
 
 	// flip texcoords vertically: the FBO texture is bottom-left origin, RB_SetGL2D() isn't
 	qglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
@@ -236,5 +249,8 @@ void FBO_PostProcess( void )
 		qglTexCoord2f( 0.0f, 0.0f ); qglVertex2f( 0.0f, (float)glConfig.vidHeight );
 	qglEnd();
 
+#ifdef USE_GL4ES
+	if ( useProgram )
+#endif
 	ARB_ProgramDisable();
 }

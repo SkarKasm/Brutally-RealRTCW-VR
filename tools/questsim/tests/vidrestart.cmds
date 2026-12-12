@@ -1,0 +1,8 @@
+// menu, then vid_restart; run with a fresh SIMHOME too, the first boot applies a preset with vid_restart
+sleep 45
+snap
+vid_restart
+sleep 25
+snap
+sleep 3
+snap

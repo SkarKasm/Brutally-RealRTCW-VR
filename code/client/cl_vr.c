@@ -405,6 +405,7 @@ static cvar_t *vr_hapticScale;
 static cvar_t *vr_debug;
 
 static void VR_InitBindings( void );
+static void VR_HeadsetCvars( void );
 
 #define VR_OK( call ) VR_Check( ( call ), #call )
 
@@ -1439,12 +1440,21 @@ void CL_VR_Init( void ) {
 	VR_InitBindings();
 	Cbuf_AddText( "exec vr_controls.cfg\n" );              // the player's button layout
 
-	Com_Memset( &xr, 0, sizeof( xr ) );
 	Com_Memset( &com_vr, 0, sizeof( com_vr ) );
 	com_vr.grabbedEntity = -1;
 	com_vr.chambered = qtrue;
 	com_vr.worldScale = vr_worldScale->value;
 	com_vr.rightHanded = 1;
+
+#ifdef USE_GL4ES
+	if ( xr.instanceReady ) {
+		// game_restart on gl4es: the instance and the session were kept along with the GL
+		// context (see cl_quitting in cl_main.c), the cvars were reset: set them again
+		VR_HeadsetCvars();
+		return;
+	}
+#endif
+	Com_Memset( &xr, 0, sizeof( xr ) );
 
 	vr_simulate = Cvar_Get( "vr_simulate", "0", CVAR_LATCH );
 	vr_simulate->flags &= ~CVAR_ARCHIVE;
@@ -1481,10 +1491,20 @@ void CL_VR_Init( void ) {
 	}
 
 	xr.instanceReady = qtrue;
+	VR_HeadsetCvars();
+}
+
+/*
+=================
+VR_HeadsetCvars
+
+The settings the headset path depends on, set once the instance is there.
+=================
+*/
+static void VR_HeadsetCvars( void ) {
 	Cvar_Set( "vr_renderWidth", va( "%d", xr.width ) );
 	Cvar_Set( "vr_renderHeight", va( "%d", xr.height ) );
 
-	// settings the headset path depends on
 	Cvar_Set( "r_fbo", "1" );               // eyes are composited through the offscreen FBO
 	Cvar_Get( "vr_flatMaxfps", "125", CVAR_ARCHIVE );
 	Cvar_Get( "vr_flatSwapInterval", "1", CVAR_ARCHIVE );

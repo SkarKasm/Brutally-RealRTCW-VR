@@ -729,6 +729,19 @@ static int GLimp_SetMode(int mode, qboolean fullscreen, qboolean noborder, qbool
 	stencilBits = r_stencilbits->value;
 	samples = r_ext_multisample->value;
 
+#ifdef USE_GL4ES
+	{
+		// gl4es probes the GLES driver with a context of its own and then makes no context
+		// current and terminates the EGL display, so it has to run before ours exists
+		// (RTCWQuest does the same, in onCreate)
+		static qboolean gl4esStarted;
+		if ( !gl4esStarted ) {
+			initialize_gl4es();
+			gl4esStarted = qtrue;
+		}
+	}
+#endif
+
 	for (i = 0; i < 16; i++)
 	{
 		int testColorBits, testDepthBits, testStencilBits;
@@ -925,16 +938,6 @@ static int GLimp_SetMode(int mode, qboolean fullscreen, qboolean noborder, qbool
 				SDL_window = NULL;
 				continue;
 			}
-
-#ifdef USE_GL4ES
-			{
-				static qboolean gl4esStarted;
-				if ( !gl4esStarted ) {
-					initialize_gl4es();
-					gl4esStarted = qtrue;
-				}
-			}
-#endif
 
 			if ( !GLimp_GetProcAddresses( fixedFunction ) )
 			{
