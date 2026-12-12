@@ -35,6 +35,7 @@ cp "$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-and
 # the mod's own files, unpacked to /sdcard/BrutallyRealRTCW/game on first start
 INSTALL=$OUT/assets/install.txt
 echo "# asset  destination under /sdcard/BrutallyRealRTCW" > "$INSTALL"
+echo "# built $(date -u +%Y-%m-%dT%H:%M:%SZ) (a new value makes the app write every file again)" >> "$INSTALL"
 for dir in main EE ET; do
 	[ -d "$MOD_GAME_DIR/$dir" ] || continue
 	for f in "$MOD_GAME_DIR/$dir"/*.pk3 "$MOD_GAME_DIR/$dir"/vr_controls.cfg; do

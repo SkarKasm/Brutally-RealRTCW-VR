@@ -3,8 +3,8 @@
      game starts in its own immersive (OpenXR) activity, as Meta's hybrid app sample does. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
 	package="com.brutallyrealrtcw.vr"
-	android:versionCode="1"
-	android:versionName="0.1-quest-test"
+	android:versionCode="2"
+	android:versionName="0.2-quest-test"
 	android:installLocation="auto">
 
 	<uses-sdk android:minSdkVersion="29" android:targetSdkVersion="32" />

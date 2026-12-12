@@ -71,8 +71,9 @@ static void Android_MkdirTree( const char *path ) {
 	mkdir( tmp, 0777 );
 }
 
-// copies one file out of the APK's assets unless the same size is already there
-static void Android_CopyAsset( const char *asset, const char *dest ) {
+// copies one file out of the APK's assets unless the same size is already there (or always,
+// for an APK that was not unpacked here before)
+static void Android_CopyAsset( const char *asset, const char *dest, qboolean always ) {
 	SDL_IOStream *in;
 	Sint64 size;
 	struct stat st;
@@ -86,7 +87,7 @@ static void Android_CopyAsset( const char *asset, const char *dest ) {
 		return;
 	}
 	size = SDL_GetIOSize( in );
-	if ( stat( dest, &st ) == 0 && st.st_size == size ) {
+	if ( !always && stat( dest, &st ) == 0 && st.st_size == size ) {
 		SDL_CloseIO( in );
 		return;
 	}
@@ -104,11 +105,17 @@ static void Android_CopyAsset( const char *asset, const char *dest ) {
 	__android_log_print( ANDROID_LOG_INFO, "BRRTCW", "unpacked %s", dest );
 }
 
-// assets/install.txt lists "asset-path dest-path-under-root" pairs, one a line
+// assets/install.txt lists "asset-path dest-path-under-root" pairs, one a line, and the
+// time the APK was built: a copy of it in the settings folder says which APK was unpacked
 static void Android_UnpackAssets( void ) {
 	SDL_IOStream *in;
 	char *text, *line, *save;
 	Sint64 size;
+	char stampPath[MAX_OSPATH];
+	char *stamp = NULL, *newStamp = NULL;
+	qboolean newApk;
+	FILE *f;
+	size_t n;
 
 	in = SDL_IOFromFile( "install.txt", "rb" );
 	if ( !in ) {
@@ -124,6 +131,21 @@ static void Android_UnpackAssets( void ) {
 	text[size] = 0;
 	SDL_CloseIO( in );
 
+	// a different APK (an update): write every file again, even one of the same size
+	Com_sprintf( stampPath, sizeof( stampPath ), "%s/.installed.txt", androidHome );
+	f = fopen( stampPath, "rb" );
+	if ( f ) {
+		stamp = SDL_malloc( (size_t)size + 2 );
+		n = fread( stamp, 1, (size_t)size + 1, f );
+		stamp[n] = 0;
+		fclose( f );
+	}
+	newApk = !stamp || strcmp( stamp, text ) != 0;
+	SDL_free( stamp );
+	if ( newApk ) {
+		newStamp = SDL_strdup( text );     // written once everything is unpacked
+	}
+
 	for ( line = strtok_r( text, "\r\n", &save ); line; line = strtok_r( NULL, "\r\n", &save ) ) {
 		char asset[MAX_OSPATH], dest[MAX_OSPATH], full[MAX_OSPATH], dir[MAX_OSPATH];
 		char *slash;
@@ -138,9 +160,18 @@ static void Android_UnpackAssets( void ) {
 			*slash = 0;
 			Android_MkdirTree( dir );
 		}
-		Android_CopyAsset( asset, full );
+		Android_CopyAsset( asset, full, newApk );
 	}
 	SDL_free( text );
+
+	if ( newStamp ) {
+		f = fopen( stampPath, "wb" );
+		if ( f ) {
+			fwrite( newStamp, 1, strlen( newStamp ), f );
+			fclose( f );
+		}
+		SDL_free( newStamp );
+	}
 }
 
 void Sys_Android_Init( void ) {
