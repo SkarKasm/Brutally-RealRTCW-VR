@@ -1804,6 +1804,68 @@ void CG_VR_MuzzleFallback( int weapon, const refEntity_t *parent, refEntity_t *f
 
 /*
 =================
+CG_VR_SightOrigin
+
+Where the shots start: the top of the front sight, in the hands model's space, measured from
+RealRTCW's first person models (misc/vr/make_vr_assets.py, SIGHT_FRONT). The gun is turned
+so its sight line is the aim (vr/weapons.cfg), so a shot from the front sight along the aim
+goes exactly where the sights look, at any range, and the reticle dot sits on the front
+sight. Guns without iron sights here (scopes, launchers, the flamethrower) keep the muzzle.
+vr_sightShots 0: from the muzzle as before.
+=================
+*/
+static const struct {
+	const char  *weap;
+	vec3_t      front;
+} vrSights[] = {
+	{ "mp40.weap",      { 38.95f, -4.79f, -3.98f } },
+	{ "thompson.weap",  { 31.17f, -2.41f, -2.59f } },
+	{ "sten.weap",      { 72.89f, -5.73f, -8.17f } },
+	{ "mauser.weap",    { 87.05f, -5.24f, -5.09f } },
+	{ "colt.weap",      { 37.49f, -4.92f, -4.93f } },
+	{ "luger.weap",     { 38.54f, -4.21f, -6.35f } },
+	{ "mp44.weap",      { 64.51f, -4.41f, -4.41f } },
+	{ "bar.weap",       { 84.33f, -5.30f, -2.55f } },
+	{ "m1garand.weap",  { 86.77f, -5.31f, -5.82f } },
+	{ "m7.weap",        { 86.77f, -5.31f, -5.82f } },
+	{ "g43.weap",       { 39.86f, -3.34f, -3.07f } },
+	{ "ppsh.weap",      { 32.27f, -4.26f, -3.14f } },
+	{ "mp34.weap",      { 68.26f, -5.40f, -7.15f } },
+	{ "tt33.weap",      { 36.22f, -4.92f, -5.21f } },
+	{ "ithaca.weap",    { 62.98f, -4.35f, -7.26f } },
+	{ "revolver.weap",  { 31.65f, -5.98f, -3.69f } },
+	{ "hdm.weap",       { 48.05f, -6.59f, -5.35f } },
+	{ "mosin.weap",     { 57.72f, -3.35f, -5.18f } },
+	{ "mg42m.weap",     { 81.47f, -7.41f, -3.37f } },
+};
+
+void CG_VR_SightOrigin( int weapon, const refEntity_t *parent, vec3_t inOut ) {
+	const char *file = weapon > WP_NONE ? BG_GetWeaponFilename( weapon ) : NULL;
+	static vmCvar_t vr_sightShots;
+	static qboolean registered;
+	int i, j;
+
+	if ( !registered ) {
+		trap_Cvar_Register( &vr_sightShots, "vr_sightShots", "1", CVAR_ARCHIVE );
+		registered = qtrue;
+	}
+	trap_Cvar_Update( &vr_sightShots );
+	if ( !cgvr.active || !file || !*file || cg_vanilla_guns.integer || !vr_sightShots.integer ) {
+		return;
+	}
+	for ( i = 0; i < ARRAY_LEN( vrSights ); i++ ) {
+		if ( !Q_stricmp( vrSights[i].weap, file ) ) {
+			VectorCopy( parent->origin, inOut );
+			for ( j = 0; j < 3; j++ ) {
+				VectorMA( inOut, vrSights[i].front[j], parent->axis[j], inOut );
+			}
+			return;
+		}
+	}
+}
+
+/*
+=================
 CG_VR_SetMuzzle
 
 Called with the first person gun's muzzle (tag_flash) every frame. The server fires from
@@ -1814,7 +1876,7 @@ void CG_VR_SetMuzzle( const vec3_t muzzle ) {
 	vec3_t d, aim[3];
 
 	VectorSubtract( muzzle, cgvr.gunGrip, d );
-	if ( VectorLength( d ) > 80.0f ) {
+	if ( VectorLength( d ) > 120.0f ) {     // (long rifles' front sights at Larger size reach 90)
 		cgVR->muzzleValid = qfalse;     // tag missing or the gun is mid animation somewhere odd
 		return;
 	}

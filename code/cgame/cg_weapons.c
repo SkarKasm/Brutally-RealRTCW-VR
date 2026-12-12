@@ -3564,8 +3564,14 @@ void CG_AddPlayerWeapon( refEntity_t *parent, playerState_t *ps, centity_t *cent
 
 	// RealRTCW-VR: shots leave the barrel of the gun in the player's hand
 	if ( ps && cgvr.active ) {
+		vec3_t shotFrom;
 		CG_VR_MuzzleFallback( weaponNum, parent, &flash );
-		CG_VR_SetMuzzle( flash.origin );
+		// (the shots and the reticle go along the iron sights, from the front sight's tip:
+		// the muzzle sits up to 6 units under the sight line, so everything landed that far
+		// below where the sights looked)
+		VectorCopy( flash.origin, shotFrom );
+		CG_VR_SightOrigin( weaponNum, parent, shotFrom );
+		CG_VR_SetMuzzle( shotFrom );
 	}
 
 	// store this position for other cgame elements to access
@@ -4175,6 +4181,15 @@ void CG_AddViewWeapon( playerState_t *ps ) {
 			CG_VR_IronSights();
 		}
 		CG_VR_AddHands();
+		// the kick: your own legs do it (CG_KickLegs); where they can't (no full body, or a
+		// player model without the soldiers' kick animation, as in Cursed Sands) the flat
+		// game's boot comes up instead, as it did before VR. Before, nothing showed.
+		if ( cg.snap->ps.persistant[PERS_WOLFKICK] && !( cg.kickOnLegsTime && cg.time - cg.kickOnLegsTime < 100 ) ) {
+			refEntity_t footParent;
+			memset( &footParent, 0, sizeof( footParent ) );
+			VectorCopy( cg.refdef.vieworg, footParent.lightingOrigin );
+			CG_AddPlayerFoot( &footParent, ps, &cg.predictedPlayerEntity );
+		}
 		if ( !cgVR->binocsOut ) {
 			CG_VR_AddReticle();
 		}
@@ -7334,7 +7349,11 @@ void CG_SpawnTracer( int sourceEnt, vec3_t pstart, vec3_t pend ) {
 		return; // segment isnt long enough, dont bother
 
 	}
-	if ( sourceEnt < cgs.maxclients ) {
+	// RealRTCW-VR: the local player's shots already start at the muzzle of the gun in the hand
+	// (CG_CalcMuzzlePoint); the third person gun's tag_flash is somewhere else entirely
+	if ( sourceEnt == cg.snap->ps.clientNum && CG_VR_Active() && cgVR && cgVR->muzzleValid ) {
+		;
+	} else if ( sourceEnt < cgs.maxclients ) {
 		// for visual purposes, find the actual tag_weapon for this client
 		// and offset the start and end accordingly
 		if ( cg_entities[sourceEnt].currentState.eFlags & EF_MG42_ACTIVE ) {   // mounted
@@ -7458,6 +7477,12 @@ static qboolean CG_CalcMuzzlePoint( int entityNum, vec3_t muzzle ) {
 	centity_t   *cent;
 
 	if ( entityNum == cg.snap->ps.clientNum ) {
+		// RealRTCW-VR: shots come out of the gun in the hand, not from in front of the eyes
+		// (the tracers started at the head and ran off at an angle to the gun)
+		if ( CG_VR_Active() && cgVR && cgVR->muzzleValid ) {
+			VectorCopy( cgvr.lastShotLeft ? cgvr.muzzleOff : cgvr.muzzle, muzzle );
+			return qtrue;
+		}
 		VectorCopy( cg.snap->ps.origin, muzzle );
 		muzzle[2] += cg.snap->ps.viewheight;
 		AngleVectors( cg.snap->ps.viewangles, forward, NULL, NULL );
