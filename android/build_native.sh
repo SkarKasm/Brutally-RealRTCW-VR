@@ -21,7 +21,7 @@ make -j"$(nproc)" release \
   USE_RENDERER_DLOPEN=0 USE_OPENAL=0 USE_CURL=0 USE_MUMBLE=0 USE_VOIP=0 USE_JOLT=1 \
   USE_INTERNAL_LIBS=1 USE_LOCAL_HEADERS=1 \
   OPTIMIZE="-O2 -ffast-math" OPTIMIZEVM="-O2" \
-  ANDROID_CFLAGS="-fPIC -I$PWD/code/openxr-include" \
+  ANDROID_CFLAGS="-fPIC -DUSE_GL4ES -I$PWD/code/openxr-include" \
   SDL_CFLAGS="" SDL_LIBS="-L$SDL3_ANDROID/lib -lSDL3" \
   FFMPEG_CFLAGS="-I$FFMPEG_ANDROID/include" \
   FFMPEG_LIBS="-L$FFMPEG_ANDROID/lib -lavformat -lavcodec -lswscale -lswresample -lavutil" \
