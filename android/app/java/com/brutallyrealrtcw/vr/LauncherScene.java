@@ -55,6 +55,7 @@ final class LauncherScene {
 		void requestStorage();
 		void quit();
 		void musicChanged(boolean on);
+		void wantShot(Addon a);                                // call loadShot(a), off the UI thread
 	}
 
 	private final Host host;
@@ -66,6 +67,7 @@ final class LauncherScene {
 		final String dir, name;
 		volatile Bitmap shot;          // its level shot, once loadShot() has read it
 		volatile boolean shotTried;
+		boolean shotAsked;             // UI thread: wantShot() was called
 		Addon(String dir, String name) { this.dir = dir; this.name = name; }
 	}
 	private final List<Addon> addons = new ArrayList<>();
@@ -284,8 +286,25 @@ final class LauncherScene {
 		return "";
 	}
 
-	/** The add-ons found by the last rescan, for loading their level shots on another thread. */
+	/** The add-ons found by the last rescan. */
 	List<Addon> addonList() { return new ArrayList<>(addons); }
+	// level shots are read when an add-on is first shown, and only the last few are kept:
+	// a headset can have dozens of add-ons
+	private static final int MAX_SHOTS = 6;
+	private final ArrayList<Addon> shotsKept = new ArrayList<>();
+	private void askShot(Addon a) {
+		if (a.shotAsked) return;
+		a.shotAsked = true;
+		host.wantShot(a);
+	}
+	private void keepShot(Addon a) {
+		shotsKept.remove(a);
+		shotsKept.add(a);
+		while (shotsKept.size() > MAX_SHOTS) {
+			Addon old = shotsKept.remove(0);
+			old.shot = null; old.shotTried = false; old.shotAsked = false;   // read again if needed
+		}
+	}
 	/** Reads the add-on's own level shot (levelshots/ui_*.jpg in its pk3s, else any levelshots/*.jpg).
 	 *  Slow (opens its pk3s): call it off the UI thread. */
 	void loadShot(Addon a) {
@@ -317,6 +336,7 @@ final class LauncherScene {
 						o.inJustDecodeBounds = false;
 						o.inSampleSize = 1;
 						while (o.outWidth / (o.inSampleSize * 2) >= 1280) o.inSampleSize *= 2;
+						o.inPreferredConfig = Bitmap.Config.RGB_565;   // a photo: half the memory
 						shot = BitmapFactory.decodeByteArray(jpg, 0, jpg.length, o);
 					}
 				} catch (IOException | RuntimeException e) {
@@ -973,7 +993,13 @@ final class LauncherScene {
 		Addon wantAddon = null;
 		if (show >= 0 && show < nItems && items[show].act == Act.ADDONS) {
 			int a = panel == Panel.ADDONS && hot == H_ADDON ? hotIndex : selectedAddon;
-			if (a >= 0 && a < addons.size() && addons.get(a).shot != null) { want = BG_ADDON; wantAddon = addons.get(a); }
+			if (a >= 0 && a < addons.size()) {
+				Addon ad = addons.get(a);
+				if (ad.shot != null) {
+					want = BG_ADDON; wantAddon = ad;
+					if (shotsKept.isEmpty() || shotsKept.get(shotsKept.size() - 1) != ad) keepShot(ad);
+				} else if (!ad.shotTried) askShot(ad);
+			}
 		}
 		if (want != bgCur || wantAddon != bgAddonCur) {
 			if (bgFade >= 1) { bgPrev = bgCur; bgAddonPrev = bgAddonCur; }

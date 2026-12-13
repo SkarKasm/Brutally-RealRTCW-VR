@@ -1,0 +1,13 @@
+// what the launcher's Add-ons page does: start with +set fs_game <add-on>, then its first map
+sleep 40
+snap
+path
+devmap city
+sleep 70
+press /user/hand/right/input/trigger/value 1 8
+sleep 4
+press /user/hand/right/input/trigger/value 1 8
+sleep 6
+snap
+sleep 3
+snap

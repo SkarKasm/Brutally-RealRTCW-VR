@@ -30,6 +30,8 @@ public class Preview {
 		public void requestStorage() { log.add("requestStorage"); }
 		public void quit() { log.add("quit"); }
 		public void musicChanged(boolean on) { log.add("music " + on); }
+		LauncherScene scene;
+		public void wantShot(LauncherScene.Addon a) { log.add("shot " + a.dir); scene.loadShot(a); }
 	}
 
 	static File out;
@@ -44,8 +46,8 @@ public class Preview {
 	static LauncherScene scene(Host host, File data, boolean storage, int w, int h) throws IOException {
 		LauncherScene s = new LauncherScene(host, data);
 		s.setViewSize(w, h);
+		host.scene = s;                       // level shots load as add-ons are shown, as on the headset
 		s.rescan(storage);
-		for (LauncherScene.Addon x : s.addonList()) s.loadShot(x);
 		settle(s);
 		return s;
 	}

@@ -81,10 +81,6 @@ public class LauncherActivity extends Activity implements LauncherScene.Host {
 		if (scene != null) {
 			scene.rescan(storage);
 			musicChanged(scene.musicOn());
-			// the add-ons' own level shots, read from their pk3s
-			final java.util.List<LauncherScene.Addon> list = scene.addonList();
-			final LauncherScene sc = scene;
-			new Thread(() -> { for (LauncherScene.Addon a : list) sc.loadShot(a); }, "launcher-shots").start();
 		} else updateStatus();
 	}
 
@@ -99,6 +95,25 @@ public class LauncherActivity extends Activity implements LauncherScene.Host {
 	protected void onDestroy() {
 		super.onDestroy();
 		if (music != null) { music.release(); music = null; }
+		shots.shutdownNow();
+	}
+
+	// if drawing or a click ever fails, the plain launcher takes over so the game can still start
+	private void fallBack(Throwable t) {
+		Log.e(TAG, "launcher failed, using the plain launcher", t);
+		if (scene == null) return;
+		scene = null;
+		buildSimple();
+		updateStatus();
+	}
+
+	// the add-ons' level shots, read from their pk3s one at a time when first shown
+	private final java.util.concurrent.ExecutorService shots = java.util.concurrent.Executors.newSingleThreadExecutor();
+
+	@Override
+	public void wantShot(LauncherScene.Addon a) {
+		final LauncherScene sc = scene;
+		if (sc != null) shots.execute(() -> sc.loadShot(a));
 	}
 
 	@Override
@@ -126,17 +141,33 @@ public class LauncherActivity extends Activity implements LauncherScene.Host {
 
 		@Override
 		protected void onSizeChanged(int w, int h, int ow, int oh) {
-			scene.setViewSize(w, h);
+			if (scene != null) scene.setViewSize(w, h);
 		}
 
 		@Override
 		protected void onDraw(Canvas c) {
+			if (scene == null) return;
 			long now = SystemClock.uptimeMillis();
 			float dt = last == 0 ? 0 : Math.min(0.1f, (now - last) / 1000f);
 			last = now;
-			scene.tick(dt);
-			scene.draw(c, now);
+			try {
+				scene.tick(dt);
+				scene.draw(c, now);
+			} catch (Throwable t) {
+				post(() -> fallBack(t));
+				return;
+			}
 			postInvalidateOnAnimation();
+		}
+
+		private boolean safely(Runnable r) {
+			if (scene == null) return false;
+			try {
+				r.run();
+			} catch (Throwable t) {
+				post(() -> fallBack(t));
+			}
+			return true;
 		}
 
 		// the controller's ray: hovering moves the highlight, the trigger clicks
@@ -145,11 +176,9 @@ public class LauncherActivity extends Activity implements LauncherScene.Host {
 			switch (e.getActionMasked()) {
 			case MotionEvent.ACTION_HOVER_ENTER:
 			case MotionEvent.ACTION_HOVER_MOVE:
-				scene.pointer(e.getX(), e.getY());
-				return true;
+				return safely(() -> scene.pointer(e.getX(), e.getY()));
 			case MotionEvent.ACTION_HOVER_EXIT:
-				scene.leave();
-				return true;
+				return safely(() -> scene.leave());
 			default:
 				return super.onHoverEvent(e);
 			}
@@ -161,20 +190,24 @@ public class LauncherActivity extends Activity implements LauncherScene.Host {
 			case MotionEvent.ACTION_DOWN:
 				downY = lastY = e.getY();
 				dragging = false;
-				scene.pointer(e.getX(), e.getY());
-				return true;
+				return safely(() -> scene.pointer(e.getX(), e.getY()));
 			case MotionEvent.ACTION_MOVE:
 				if (Math.abs(e.getY() - downY) > 16 * getResources().getDisplayMetrics().density) dragging = true;
-				if (dragging) { scene.scrollBy(lastY - e.getY()); lastY = e.getY(); }
-				return true;
-			case MotionEvent.ACTION_UP:
-				if (!dragging) {
-					scene.pointer(e.getX(), e.getY());
-					scene.click();
+				if (dragging) {
+					final float dy = lastY - e.getY();
+					lastY = e.getY();
+					return safely(() -> scene.scrollBy(dy));
 				}
-				if (e.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER) scene.leave();
-				dragging = false;
 				return true;
+			case MotionEvent.ACTION_UP: {
+				final boolean click = !dragging, finger = e.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER;
+				final float x = e.getX(), y = e.getY();
+				dragging = false;
+				return safely(() -> {
+					if (click) { scene.pointer(x, y); scene.click(); }
+					if (finger && scene != null) scene.leave();
+				});
+			}
 			case MotionEvent.ACTION_CANCEL:
 				dragging = false;
 				return true;
@@ -187,8 +220,8 @@ public class LauncherActivity extends Activity implements LauncherScene.Host {
 		@Override
 		public boolean onGenericMotionEvent(MotionEvent e) {
 			if (e.getActionMasked() == MotionEvent.ACTION_SCROLL) {
-				scene.scrollBy(-e.getAxisValue(MotionEvent.AXIS_VSCROLL) * 60 * scene.scale());
-				return true;
+				final float v = e.getAxisValue(MotionEvent.AXIS_VSCROLL);
+				return safely(() -> scene.scrollBy(-v * 60 * scene.scale()));
 			}
 			return super.onGenericMotionEvent(e);
 		}
@@ -196,7 +229,7 @@ public class LauncherActivity extends Activity implements LauncherScene.Host {
 		@Override
 		public boolean onKeyDown(int code, KeyEvent e) {
 			if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE || code == KeyEvent.KEYCODE_BUTTON_B) {
-				if (scene.back()) return true;
+				if (scene != null && scene.back()) return true;
 			}
 			return super.onKeyDown(code, e);
 		}
@@ -234,7 +267,7 @@ public class LauncherActivity extends Activity implements LauncherScene.Host {
 			.setTitle("Your friend's address")
 			.setMessage("The address your friend sees under Host RealRTCW Campaign in their launcher.")
 			.setView(edit)
-			.setPositiveButton("Join", (dlg, w) -> scene.joinAddress(edit.getText().toString()))
+			.setPositiveButton("Join", (dlg, w) -> { if (scene != null) scene.joinAddress(edit.getText().toString()); })
 			.setNegativeButton("Cancel", null)
 			.create();
 		d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
@@ -251,8 +284,8 @@ public class LauncherActivity extends Activity implements LauncherScene.Host {
 			.setTitle("Extra console commands")
 			.setMessage("Added to the game's command line each time it starts, for example +set g_voxelGore 1")
 			.setView(edit)
-			.setPositiveButton("OK", (dlg, w) -> scene.setExtraCommands(edit.getText().toString()))
-			.setNeutralButton("Clear", (dlg, w) -> scene.setExtraCommands(""))
+			.setPositiveButton("OK", (dlg, w) -> { if (scene != null) scene.setExtraCommands(edit.getText().toString()); })
+			.setNeutralButton("Clear", (dlg, w) -> { if (scene != null) scene.setExtraCommands(""); })
 			.setNegativeButton("Cancel", null)
 			.show();
 	}

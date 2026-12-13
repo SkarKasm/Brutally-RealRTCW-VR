@@ -14,6 +14,7 @@ public final class BitmapFactory {
 		public boolean inJustDecodeBounds;
 		public int inSampleSize = 1;
 		public int outWidth, outHeight;
+		public Bitmap.Config inPreferredConfig;   // ignored here: always ARGB
 	}
 	public static Bitmap decodeStream(InputStream in) { return decode(in, null); }
 	public static Bitmap decodeByteArray(byte[] d, int off, int len) { return decode(new ByteArrayInputStream(d, off, len), null); }

@@ -1,0 +1,28 @@
+// the in-game ADD-ONS menu: main menu -> ADD-ONS -> pick the first add-on -> LAUNCH
+// (uiScript RunMod: sets fs_game and restarts), then the add-on's first map
+sleep 40
+snap
+// hands pointed away from the menu so the laser does not move the cursor back
+press right.y -10 3000
+press left.y -10 3000
+sleep 1
+vr_cursor 99 256
+vr_key MOUSE1
+sleep 3
+snap
+vr_cursor 300 130
+vr_key MOUSE1
+sleep 2
+snap
+vr_cursor 300 380
+vr_key MOUSE1
+sleep 40
+snap
+path
+devmap city
+sleep 70
+press /user/hand/right/input/trigger/value 1 8
+sleep 4
+press /user/hand/right/input/trigger/value 1 8
+sleep 6
+snap

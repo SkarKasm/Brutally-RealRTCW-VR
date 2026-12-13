@@ -28,30 +28,55 @@ Install
 1. Install BrutallyRealRTCW-VR-Quest.apk with SideQuest (drag it onto the SideQuest window)
    or:  adb install -r BrutallyRealRTCW-VR-Quest.apk
 2. Start "Brutally RealRTCW VR" once from Unknown Sources in the app library. The launcher
-   panel asks for "access to all files": allow it.
+   asks for "access to all files" (the red bar at the bottom): click it and allow it.
 3. Plug the Quest into the PC, and copy from your RealRTCW folder
    (Steam\steamapps\common\RealRTCW) to the headset's  BrutallyRealRTCW  folder:
-      Main                      (needed, about 1.8 GB)
+      Main                      (needed; leave out the four HD packs, see below)
       EE                        (Cursed Sands, if you want it)
       ET                        (Enemy Territory single player)
-      TDA                       (The Dark Army: Uprising, from the Steam Workshop folder)
-   Any custom campaign folder can go there too.
+      TDA                       (The Dark Army: Uprising)
+      any add-on folder         (capuzzo, trondheim, ... see "Add-ons" below)
+   The four HD packs in Main are made for strong PCs and are too big for the headset:
+      z_realrtcw_textures_hd, z_realrtcw_models_hd, z_realrtcw_models_characters_hd,
+      z_realrtcw_sounds_hd
+   Without them Main is about 1.5 GB.
    With adb:  adb push "C:\...\RealRTCW\Main" /sdcard/BrutallyRealRTCW/
    Then also copy the original game's paks into that same BrutallyRealRTCW/Main folder:
    from Steam\steamapps\common\Return to Castle Wolfenstein\Main copy
       pak0.pk3, sp_pak1.pk3, sp_pak2.pk3, sp_pak3.pk3, sp_pak4.pk3
    (on the PC RealRTCW finds these by itself through Steam; on the headset it can't).
+   If TDA is not in your RealRTCW folder, it is in the Steam Workshop folder:
+      Steam\steamapps\workshop\content\1379630\2253494213  (copy it as TDA)
 4. Start the app again and pick what to play. The game starts in VR.
 
 The mod's own VR files are unpacked by the app into BrutallyRealRTCW/game, where your
 settings and saves are kept too (the same as the "game" folder of the PC download).
 
 
+The launcher
+------------
+The same launcher as on the PC, as a flat panel: point with a controller, pull the
+trigger to click, push the thumbstick up or down to scroll. Settings (gore detail,
+turning, play stance, moving, shots follow the sights, music, extra console commands)
+are kept between starts. A choice left on "Keep" does not touch your game settings.
+
+
+Add-ons
+-------
+Every add-on folder that has pk3 files and sits next to Main shows on the launcher's
+Add-ons page, by the name in its description.txt, with one of its level shots behind it.
+Pick one and press PLAY: the game starts with that add-on loaded; start its campaign
+from PLAY in the game's menu, as on the PC.
+The game's own ADD-ONS menu works too: it lists the same folders, LAUNCH restarts the
+game with the add-on, and "Unload mods" goes back to RealRTCW.
+
+
 Co-op
 -----
-The host picks "Host the RealRTCW campaign" (or Cursed Sands) and starts a NEW GAME.
-The other player types the host's IP address (Quest: Settings > Wi-Fi > your network)
-and picks "Join a friend who is hosting". Both need this same build. On the same Wi-Fi it
+The host picks "Host RealRTCW Campaign" (or "Host Cursed Sands Campaign") and starts a
+NEW GAME. The other player picks "Join a Friend" and types the host's address; the
+host's launcher shows it when a Host button is picked (or Quest: Settings > Wi-Fi >
+your network). Both need this same build. On the same Wi-Fi it
 just works; over the internet the host's router has to forward UDP port 27960.
 
 
