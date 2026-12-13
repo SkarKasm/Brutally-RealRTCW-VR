@@ -47,6 +47,9 @@ for dir in main EE ET; do
 	done
 done
 cp android/README-QUEST.txt "$OUT/assets/README-QUEST.txt"
+# the launcher's art: RealRTCW's own menu art and font, the same files as the PC launcher's
+mkdir -p "$OUT/assets/launcher"
+cp misc/launcher/res/*.png misc/launcher/res/*.jpg misc/launcher/res/font.dat "$OUT/assets/launcher/"
 echo "README-QUEST.txt README-QUEST.txt" >> "$INSTALL"
 
 # resources, manifest, then the package

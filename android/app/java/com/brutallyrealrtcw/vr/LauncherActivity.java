@@ -1,25 +1,35 @@
-// Brutally RealRTCW VR for Quest: the launcher panel, the headset version of
-// "Brutally RealRTCW VR.cmd". Pick what to play; the game then starts in VR.
+// Brutally RealRTCW VR for Quest: the launcher panel, the headset version of the PC launcher
+// ("Brutally RealRTCW VR.exe"). LauncherScene draws it and knows what each entry does; this
+// activity gives it the panel, the controller's pointer, the music, the settings storage and
+// the dialogs. Pick what to play; the game then starts in VR.
 // GPL v3 or later, like the rest of RealRTCW-VR.
 package com.brutallyrealrtcw.vr;
 
 import android.app.Activity;
 import android.app.ActivityOptions;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.hardware.display.DisplayManager;
+import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.InputType;
+import android.util.Log;
 import android.view.Display;
 import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -27,30 +37,338 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Enumeration;
+import java.util.Locale;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
-public class LauncherActivity extends Activity {
+public class LauncherActivity extends Activity implements LauncherScene.Host {
 	static final String DATA_DIR = "/sdcard/BrutallyRealRTCW";
+	private static final String TAG = "BRRTCW";
 
-	private LinearLayout list;
-	private EditText joinAddress, extraArgs;
-	private TextView status;
+	private LauncherScene scene;
+	private SharedPreferences prefs;
+	private boolean resumed;
 
 	@Override
 	protected void onCreate(Bundle saved) {
 		super.onCreate(saved);
-		build();
+		prefs = getSharedPreferences("launcher", MODE_PRIVATE);
+		try {
+			scene = new LauncherScene(this, new File(DATA_DIR));
+			scene.rescan(haveStorage());
+			setContentView(new LauncherView(this));
+		} catch (Throwable t) {
+			// the plain launcher, so the game can still be started
+			Log.e(TAG, "launcher art failed, using the plain launcher", t);
+			scene = null;
+			buildSimple();
+		}
 	}
 
 	@Override
 	protected void onResume() {
 		super.onResume();
-		updateStatus();
+		resumed = true;
+		boolean storage = haveStorage();
+		if (storage) new File(DATA_DIR).mkdirs();
+		if (scene != null) {
+			scene.rescan(storage);
+			musicChanged(scene.musicOn());
+			// the add-ons' own level shots, read from their pk3s
+			final java.util.List<LauncherScene.Addon> list = scene.addonList();
+			final LauncherScene sc = scene;
+			new Thread(() -> { for (LauncherScene.Addon a : list) sc.loadShot(a); }, "launcher-shots").start();
+		} else updateStatus();
 	}
 
-	private void build() {
-		SharedPreferences prefs = getPreferences(MODE_PRIVATE);
+	@Override
+	protected void onPause() {
+		super.onPause();
+		resumed = false;
+		if (music != null && music.isPlaying()) music.pause();
+	}
+
+	@Override
+	protected void onDestroy() {
+		super.onDestroy();
+		if (music != null) { music.release(); music = null; }
+	}
+
+	@Override
+	public void onBackPressed() {
+		if (scene != null && scene.back()) return;
+		super.onBackPressed();
+	}
+
+	private boolean haveStorage() {
+		return Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager();
+	}
+
+	// ------------------------------------------------------------ the panel
+	private final class LauncherView extends View {
+		private long last;
+		private float downY, lastY;
+		private boolean dragging;
+
+		LauncherView(Context c) {
+			super(c);
+			setFocusable(true);
+			setFocusableInTouchMode(true);
+			setBackgroundColor(Color.BLACK);
+		}
+
+		@Override
+		protected void onSizeChanged(int w, int h, int ow, int oh) {
+			scene.setViewSize(w, h);
+		}
+
+		@Override
+		protected void onDraw(Canvas c) {
+			long now = SystemClock.uptimeMillis();
+			float dt = last == 0 ? 0 : Math.min(0.1f, (now - last) / 1000f);
+			last = now;
+			scene.tick(dt);
+			scene.draw(c, now);
+			postInvalidateOnAnimation();
+		}
+
+		// the controller's ray: hovering moves the highlight, the trigger clicks
+		@Override
+		public boolean onHoverEvent(MotionEvent e) {
+			switch (e.getActionMasked()) {
+			case MotionEvent.ACTION_HOVER_ENTER:
+			case MotionEvent.ACTION_HOVER_MOVE:
+				scene.pointer(e.getX(), e.getY());
+				return true;
+			case MotionEvent.ACTION_HOVER_EXIT:
+				scene.leave();
+				return true;
+			default:
+				return super.onHoverEvent(e);
+			}
+		}
+
+		@Override
+		public boolean onTouchEvent(MotionEvent e) {
+			switch (e.getActionMasked()) {
+			case MotionEvent.ACTION_DOWN:
+				downY = lastY = e.getY();
+				dragging = false;
+				scene.pointer(e.getX(), e.getY());
+				return true;
+			case MotionEvent.ACTION_MOVE:
+				if (Math.abs(e.getY() - downY) > 16 * getResources().getDisplayMetrics().density) dragging = true;
+				if (dragging) { scene.scrollBy(lastY - e.getY()); lastY = e.getY(); }
+				return true;
+			case MotionEvent.ACTION_UP:
+				if (!dragging) {
+					scene.pointer(e.getX(), e.getY());
+					scene.click();
+				}
+				if (e.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER) scene.leave();
+				dragging = false;
+				return true;
+			case MotionEvent.ACTION_CANCEL:
+				dragging = false;
+				return true;
+			default:
+				return super.onTouchEvent(e);
+			}
+		}
+
+		// the thumbstick scrolls the open page
+		@Override
+		public boolean onGenericMotionEvent(MotionEvent e) {
+			if (e.getActionMasked() == MotionEvent.ACTION_SCROLL) {
+				scene.scrollBy(-e.getAxisValue(MotionEvent.AXIS_VSCROLL) * 60 * scene.scale());
+				return true;
+			}
+			return super.onGenericMotionEvent(e);
+		}
+
+		@Override
+		public boolean onKeyDown(int code, KeyEvent e) {
+			if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE || code == KeyEvent.KEYCODE_BUTTON_B) {
+				if (scene.back()) return true;
+			}
+			return super.onKeyDown(code, e);
+		}
+	}
+
+	// ------------------------------------------------------------ LauncherScene.Host
+	@Override
+	public InputStream openArt(String name) throws IOException {
+		return getAssets().open("launcher/" + name);
+	}
+
+	@Override
+	public String getPref(String key, String def) {
+		return prefs.getString(key, def);
+	}
+
+	@Override
+	public void putPref(String key, String value) {
+		prefs.edit().putString(key, value).apply();
+	}
+
+	@Override
+	public void play(String[] args) {
+		start(args);
+	}
+
+	@Override
+	public void askJoinAddress(String current) {
+		EditText edit = new EditText(this);
+		edit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+		edit.setHint("192.168.1.20");
+		edit.setText(current);
+		edit.setSelectAllOnFocus(true);
+		AlertDialog d = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+			.setTitle("Your friend's address")
+			.setMessage("The address your friend sees under Host RealRTCW Campaign in their launcher.")
+			.setView(edit)
+			.setPositiveButton("Join", (dlg, w) -> scene.joinAddress(edit.getText().toString()))
+			.setNegativeButton("Cancel", null)
+			.create();
+		d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+		d.show();
+	}
+
+	@Override
+	public void editExtraCommands(String current) {
+		EditText edit = new EditText(this);
+		edit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+		edit.setHint("+set g_voxelGore 1");
+		edit.setText(current);
+		new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+			.setTitle("Extra console commands")
+			.setMessage("Added to the game's command line each time it starts, for example +set g_voxelGore 1")
+			.setView(edit)
+			.setPositiveButton("OK", (dlg, w) -> scene.setExtraCommands(edit.getText().toString()))
+			.setNeutralButton("Clear", (dlg, w) -> scene.setExtraCommands(""))
+			.setNegativeButton("Cancel", null)
+			.show();
+	}
+
+	@Override
+	public void requestStorage() {
+		try {
+			startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+				Uri.parse("package:" + getPackageName())));
+		} catch (Exception e) {
+			startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+		}
+	}
+
+	@Override
+	public void quit() {
+		finish();
+	}
+
+	// ------------------------------------------------------------ music: RealRTCW's own menu theme, read from its pk3s
+	private MediaPlayer music;
+	private boolean musicWanted, musicLoading, musicMissing;
+
+	@Override
+	public void musicChanged(boolean on) {
+		musicWanted = on;
+		if (!on) {
+			if (music != null && music.isPlaying()) music.pause();
+			return;
+		}
+		if (music != null) {
+			if (resumed && !music.isPlaying()) music.start();
+			return;
+		}
+		if (musicLoading || musicMissing || !haveStorage()) return;
+		musicLoading = true;
+		new Thread(() -> {
+			File f = extractTheme();
+			runOnUiThread(() -> {
+				musicLoading = false;
+				if (f == null) { musicMissing = true; return; }
+				try {
+					MediaPlayer m = new MediaPlayer();
+					m.setDataSource(f.getPath());
+					m.setLooping(true);
+					m.prepare();
+					music = m;
+					if (musicWanted && resumed) music.start();
+				} catch (Exception e) {
+					Log.w(TAG, "launcher music: " + e);
+					musicMissing = true;
+				}
+			});
+		}, "launcher-music").start();
+	}
+
+	// like the game: the pk3 that sorts last wins
+	private File extractTheme() {
+		File main = new File(DATA_DIR, "Main");
+		if (!main.isDirectory()) main = new File(DATA_DIR, "main");
+		String[] names = main.list();
+		if (names == null) return null;
+		Arrays.sort(names, String.CASE_INSENSITIVE_ORDER);
+		for (int i = names.length - 1; i >= 0; i--) {
+			if (!names[i].toLowerCase(Locale.ROOT).endsWith(".pk3")) continue;
+			try (ZipFile z = new ZipFile(new File(main, names[i]))) {
+				ZipEntry e = z.getEntry("sound/music/l_theme.wav");
+				if (e == null) {
+					for (Enumeration<? extends ZipEntry> it = z.entries(); it.hasMoreElements(); ) {
+						ZipEntry x = it.nextElement();
+						if (x.getName().equalsIgnoreCase("sound/music/l_theme.wav")) { e = x; break; }
+					}
+				}
+				if (e == null) continue;
+				File out = new File(getCacheDir(), "l_theme.wav");
+				if (out.length() == e.getSize()) return out;
+				try (InputStream in = z.getInputStream(e); OutputStream o = new FileOutputStream(out)) {
+					byte[] b = new byte[65536]; int n;
+					while ((n = in.read(b)) > 0) o.write(b, 0, n);
+				}
+				return out;
+			} catch (IOException ex) {
+				// not a readable pk3
+			}
+		}
+		return null;
+	}
+
+	// ------------------------------------------------------------ starting the game
+	private void start(String[] args) {
+		Intent intent = new Intent(this, GameActivity.class);
+		intent.putExtra(GameActivity.EXTRA_ARGS, args);
+		intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK
+			| Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+
+		// open on the headset's main display, out of the 2D panel (Meta's hybrid app pattern)
+		ActivityOptions options = ActivityOptions.makeBasic();
+		DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+		if (dm != null && dm.getDisplay(Display.DEFAULT_DISPLAY) != null) {
+			options.setLaunchDisplayId(Display.DEFAULT_DISPLAY);
+		}
+		Context ctx = this;
+		if (ctx instanceof ContextWrapper && ((ContextWrapper) ctx).getBaseContext() != null) {
+			ctx = ((ContextWrapper) ctx).getBaseContext();
+		}
+		if (music != null && music.isPlaying()) music.pause();
+		ctx.startActivity(intent, options.toBundle());
+		finish();
+	}
+
+	// ------------------------------------------------------------ the plain launcher (if the art can't load)
+	private LinearLayout list;
+	private EditText joinAddress, extraArgs;
+	private TextView status;
+
+	private void buildSimple() {
 		ScrollView scroll = new ScrollView(this);
 		list = new LinearLayout(this);
 		list.setOrientation(LinearLayout.VERTICAL);
@@ -89,8 +407,8 @@ public class LauncherActivity extends Activity {
 				status.setText("Type the host's IP address first.");
 				return;
 			}
-			getPreferences(MODE_PRIVATE).edit().putString("join", ip).apply();
-			start(new String[] { "+set", "g_spCoop", "1", "+connect", ip });
+			prefs.edit().putString("join", ip).apply();
+			startSimple(new String[] { "+set", "g_spCoop", "1", "+connect", ip });
 		});
 		list.addView(join);
 
@@ -114,33 +432,22 @@ public class LauncherActivity extends Activity {
 	private void game(String label, String[] args) {
 		Button b = new Button(this);
 		b.setText(label);
-		b.setOnClickListener(v -> start(args));
+		b.setOnClickListener(v -> startSimple(args));
 		list.addView(b);
 	}
 
-	private boolean haveStorage() {
-		return Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager();
-	}
-
 	private void updateStatus() {
+		if (status == null) return;
 		if (!haveStorage()) {
 			status.setText("Allow \"access to all files\" so the game can read the RealRTCW files you copy to "
 				+ DATA_DIR + ". Tap here to open the setting.");
 			status.setTextColor(Color.YELLOW);
-			status.setOnClickListener(v -> {
-				try {
-					startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-						Uri.parse("package:" + getPackageName())));
-				} catch (Exception e) {
-					startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
-				}
-			});
+			status.setOnClickListener(v -> requestStorage());
 			return;
 		}
 		status.setOnClickListener(null);
 		File main = new File(DATA_DIR, "Main");
 		if (!main.isDirectory() && !new File(DATA_DIR, "main").isDirectory()) {
-			new File(DATA_DIR).mkdirs();
 			status.setText("Copy RealRTCW's \"Main\" folder (and EE, ET, TDA if you have them) from your PC's "
 				+ "RealRTCW folder to " + DATA_DIR + " on the headset, then come back.");
 			status.setTextColor(Color.YELLOW);
@@ -155,30 +462,11 @@ public class LauncherActivity extends Activity {
 		}
 	}
 
-	private void start(String[] args) {
+	private void startSimple(String[] args) {
 		ArrayList<String> all = new ArrayList<>(Arrays.asList(args));
 		String extra = extraArgs != null ? extraArgs.getText().toString().trim() : "";
-		getPreferences(MODE_PRIVATE).edit().putString("extra", extra).apply();
-		if (!extra.isEmpty()) {
-			all.addAll(Arrays.asList(extra.split("\\s+")));
-		}
-
-		Intent intent = new Intent(this, GameActivity.class);
-		intent.putExtra(GameActivity.EXTRA_ARGS, all.toArray(new String[0]));
-		intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK
-			| Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-
-		// open on the headset's main display, out of the 2D panel (Meta's hybrid app pattern)
-		ActivityOptions options = ActivityOptions.makeBasic();
-		DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
-		if (dm != null && dm.getDisplay(Display.DEFAULT_DISPLAY) != null) {
-			options.setLaunchDisplayId(Display.DEFAULT_DISPLAY);
-		}
-		Context ctx = this;
-		if (ctx instanceof ContextWrapper && ((ContextWrapper) ctx).getBaseContext() != null) {
-			ctx = ((ContextWrapper) ctx).getBaseContext();
-		}
-		ctx.startActivity(intent, options.toBundle());
-		finish();
+		prefs.edit().putString("extra", extra).apply();
+		if (!extra.isEmpty()) all.addAll(Arrays.asList(extra.split("\\s+")));
+		start(all.toArray(new String[0]));
 	}
 }
