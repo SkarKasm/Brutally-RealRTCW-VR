@@ -104,6 +104,20 @@ float       Gore_RestSurface( int body, const float in[3], const float hint[3], 
 int         Gore_AnchorPose( int body, const float *pose, const goreAnchor_t *anchor, const float restDir[3],
 							 float at[3], float normal[3], float dir[3] );
 
+// blood running down the body from its wounds, after TTWVR by KUPOkinz (gore/bloodruns.cpp).
+// unit: game units to one of TTWVR's (40 / 70); maxLive: runs bleeding on a body at once;
+// countScale: how many runs a wound starts (1 as TTWVR)
+void        Gore_RunsSettings( float unit, int maxLive, float countScale );
+// a wound at a point of the rest pose (hint: the way out of the skin there): size in TTWVR's
+// measure (2.4 a bullet), kind 0 a bullet, 1 a heavy hit, 2 a stab. The runs it started.
+int         Gore_Bleed( int body, const float *pose, const float restPoint[3], const float restHint[3],
+						float size, int kind, unsigned seed );
+// once a frame, before Gore_Draw: the runs move on (down: the world's down in the model's space)
+// and are made ready to draw with the flesh. Drops that fell off the body: 6 floats each (where,
+// how fast, model space), how many.
+int         Gore_RunsFrame( int body, const float *pose, const float down[3], int timeMs, float *drips, int maxDrips );
+int         Gore_RunsCount( int body, int *live );
+
 // the body's holes and flesh to draw it in pose; light: ambient and directed colour (0..255)
 // and the direction it comes from, in the model's space. Valid until the next call for it.
 const vrGoreDraw_t *Gore_Draw( int body, const float *pose, const float ambient[3],

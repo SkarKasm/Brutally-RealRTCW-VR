@@ -769,6 +769,326 @@ static void VRB_Quad( qhandle_t shader, const vec3_t a, const vec3_t b, float w,
 	trap_R_AddPolyToScene( shader, 4, verts );
 }
 
+
+/*
+=================
+Wall runs (vr_bloodRuns)
+
+Blood that lands on a wall collects, and once enough has gathered in one place it runs down
+the wall, the way TTWVR's does (KUPOkinz's Dynamic Blood System, its world runs): it wanders a
+little as it goes, fast while there's a lot of it and slowing as the wall soaks it up, with the
+odd fat bead in it, and stops, or drips off an overhang, or pools where the wall turns into a
+floor, or falls off an edge. All of TTWVR's numbers, its lengths and speeds scaled from its 70
+units a metre to RealRTCW's 40 (VRW_UNIT). Drawn as a ribbon of RTCW-VR's own pool blood
+(vr_bloodpool, its middle across the width: soft, uneven edges) laid on the wall.
+=================
+*/
+#define VRW_UNIT        ( 40.0f / 70.0f )
+#define VRW_CELLS       64
+#define VRW_RUNS        64          // kept (drawn)
+#define VRW_LIVE        32          // running at once
+#define VRW_PTS         48
+#define VRW_CELL        1.2f        // units: where blood collects (TTWVR's 1.2, not scaled: drops land more sparsely here)
+#define VRW_START       0.08f       // how much a cell takes to start running
+#define VRW_PER_DROP    0.12f       // a landed drop's blood (its size squared) in TTWVR's measure
+
+typedef struct {
+	vec3_t  pos, n;
+	float   vol;
+	int     time;
+} vrwCell_t;
+
+typedef struct {
+	vec3_t  p, n;
+	float   w;                  // painted width, units
+} vrwPt_t;
+
+typedef struct {
+	int     born;               // 0: free
+	qboolean live;
+	vec3_t  pos, n;
+	float   vol, age, phase, mspeed, thick, bend, f16, f17, f18, absorb;
+	float   dist, paint, bead;  // TTWVR units run; to the next point painted; a bead's length left
+	int     numPts;
+	vrwPt_t pts[VRW_PTS];
+} vrwRun_t;
+
+static vrwCell_t vrwCells[VRW_CELLS];
+static vrwRun_t vrwRuns[VRW_RUNS];
+static int vrwNextRun;
+static float vrwAcc;
+static qhandle_t vrwShader;
+static vmCvar_t vr_bloodRunsCvar;
+static qboolean vrwRegistered;
+
+static qboolean VRW_On( void ) {
+	if ( !vrwRegistered ) {
+		trap_Cvar_Register( &vr_bloodRunsCvar, "vr_bloodRuns", "1", CVAR_ARCHIVE );
+		vrwRegistered = qtrue;
+		vrwShader = trap_R_RegisterShader( "vr_bloodpool" );
+	}
+	trap_Cvar_Update( &vr_bloodRunsCvar );
+	return vr_bloodRunsCvar.integer && vrwShader;
+}
+
+static float VRW_Gauss( void ) {
+	return ( random() + random() + random() + random() - 2.0f ) * 1.732f;
+}
+
+// a run's width (mm) for how much blood it carries
+static float VRW_Width( float vol ) {
+	float w = sqrt( vol > 0 ? vol : 0 ) * 14.0f + 3.5f;
+	return w < 3.5f ? 3.5f : ( w > 10.0f ? 10.0f : w );
+}
+
+static void VRW_Start( const vec3_t pos, const vec3_t n, float vol ) {
+	vrwRun_t *r = NULL;
+	int i, live = 0;
+
+	for ( i = 0; i < VRW_RUNS; i++ ) {
+		live += vrwRuns[i].born && vrwRuns[i].live;
+	}
+	if ( live >= VRW_LIVE ) {
+		return;
+	}
+	// a free one, else the oldest that has stopped
+	for ( i = 0; i < VRW_RUNS && !r; i++ ) {
+		if ( !vrwRuns[i].born ) {
+			r = &vrwRuns[i];
+		}
+	}
+	for ( i = 0; i < VRW_RUNS && !r; i++ ) {
+		vrwRun_t *k = &vrwRuns[( vrwNextRun + i ) % VRW_RUNS];
+		if ( !k->live ) {
+			r = k;
+			vrwNextRun = ( vrwNextRun + i + 1 ) % VRW_RUNS;
+		}
+	}
+	if ( !r ) {
+		return;
+	}
+	memset( r, 0, sizeof( *r ) );
+	r->born = cg.time ? cg.time : 1;
+	r->live = qtrue;
+	VectorCopy( pos, r->pos );
+	VectorCopy( n, r->n );
+	r->vol = vol;
+	r->phase = random() * 6.28f;
+	r->mspeed = 0.6f + random() * 1.6f;
+	r->thick = exp( VRW_Gauss() * 0.42f );
+	r->thick = r->thick < 0.5f ? 0.5f : ( r->thick > 2.2f ? 2.2f : r->thick );
+	r->bend = VRW_Gauss() * 0.06f;
+	r->f16 = 0.25f + random() * 0.45f;
+	r->f17 = 0.9f + random() * 0.9f;
+	r->f18 = random() * 6.28f;
+	r->absorb = random() < 0.3f ? 3.0f + random() * 3.0f : 0.55f + random() * 1.15f;     // 30 % soak in fast
+}
+
+// a drop landed on the world: on a wall, its blood collects (1.2 x 1.2 cells that forget after 30 s)
+static void VRW_Land( const vec3_t pos, const vec3_t n, float amount ) {
+	vrwCell_t *c = NULL, *oldest = &vrwCells[0];
+	int i;
+
+	if ( fabs( n[2] ) >= 0.6f || !VRW_On() ) {
+		return;
+	}
+	for ( i = 0; i < VRW_CELLS; i++ ) {
+		vrwCell_t *k = &vrwCells[i];
+		if ( k->time && cg.time - k->time > 30000 ) {
+			k->time = 0;
+		}
+		if ( k->time && fabs( k->pos[0] - pos[0] ) < VRW_CELL && fabs( k->pos[1] - pos[1] ) < VRW_CELL &&
+			 fabs( k->pos[2] - pos[2] ) < VRW_CELL && DotProduct( k->n, n ) > 0.7f ) {
+			c = k;
+			break;
+		}
+		if ( !k->time || k->time < oldest->time ) {
+			oldest = k;
+		}
+	}
+	if ( !c ) {
+		c = oldest;
+		memset( c, 0, sizeof( *c ) );
+		VectorCopy( pos, c->pos );
+		VectorCopy( n, c->n );
+	}
+	c->vol += amount * VRW_PER_DROP;
+	c->time = cg.time ? cg.time : 1;
+	if ( c->vol >= VRW_START ) {
+		VRW_Start( c->pos, c->n, c->vol );
+		c->vol = 0;
+	}
+}
+
+static void VRW_Paint( vrwRun_t *r ) {
+	float w, painted;
+	vrwPt_t *p;
+
+	if ( r->numPts >= VRW_PTS ) {
+		return;
+	}
+	w = sqrt( r->vol > 0 ? r->vol : 0 ) * 12.0f + 2.5f;
+	painted = ( w > 3 ? w : 3 ) * ( 1 + 0.22f * sin( r->dist * r->f16 + r->phase ) + 0.12f * sin( r->dist * r->f17 + r->f18 ) ) *
+			  ( 1 + 0.9f * exp( -r->dist / 1.2f ) ) * r->thick * ( r->bead > 0 ? 1.6f : 1.0f );
+	painted = painted > 10 ? 10 : painted;
+	p = &r->pts[r->numPts++];
+	VectorCopy( r->pos, p->p );
+	VectorCopy( r->n, p->n );
+	p->w = painted * 0.06999f * VRW_UNIT;      // mm to units
+}
+
+static void VRW_Stop( vrwRun_t *r, qboolean drip ) {
+	r->live = qfalse;
+	VRW_Paint( r );
+	if ( drip ) {
+		vec3_t v = { 0, 0, 0 };
+		CG_VRB_Drip( r->pos, v, -1 );
+	}
+}
+
+// one fixed 60 Hz step of a run
+static void VRW_Step( vrwRun_t *r, float dt ) {
+	vec3_t d, side, next, a, b;
+	float dl, theta, speed, step, k;
+	trace_t tr;
+
+	r->age += dt;
+	VectorSet( d, 0, 0, -1 );
+	VectorMA( d, -DotProduct( d, r->n ), r->n, d );
+	if ( r->n[2] > 0.6f ) {
+		// it has reached a floor: a little pool
+		CG_ImpactMark( vrwShader, r->pos, r->n, random() * 360, 1, 1, 1, 1, qfalse, 1.5f + sqrt( r->vol ) * 12.0f, qfalse,
+					   cg_bloodTime.integer > 0 ? cg_bloodTime.integer * 1000 : 60000 );
+		VRW_Stop( r, qfalse );
+		return;
+	}
+	dl = VectorNormalize( d );
+	if ( dl < 0.3f || r->age > 20 || r->vol <= 0.008f ) {
+		VRW_Stop( r, r->n[2] < -0.3f && r->vol > 0.003f );
+		return;
+	}
+	// it wanders
+	r->phase += 2 * r->mspeed * dt;
+	theta = sin( r->phase ) * 0.07f + r->bend + VRW_Gauss() * 0.03f;
+	CrossProduct( r->n, d, side );
+	VectorScale( d, cos( theta ), d );
+	VectorMA( d, sin( theta ), side, d );
+	speed = r->vol * 30 + 1;
+	speed = ( speed < 1 ? 1 : ( speed > 9 ? 9 : speed ) ) * 0.7f;      // TTWVR units a second
+	step = speed * dt;
+	VectorMA( r->pos, step * VRW_UNIT, d, next );
+	// the wall under where it goes next
+	VectorMA( next, 0.6f * VRW_UNIT, r->n, a );
+	VectorMA( next, -0.8f * VRW_UNIT, r->n, b );
+	trap_CM_BoxTrace( &tr, a, b, NULL, NULL, 0, MASK_SOLID );
+	if ( tr.startsolid || tr.fraction >= 1.0f ) {
+		// off an edge: it falls
+		vec3_t v;
+		VectorScale( d, speed * VRW_UNIT * 0.5f, v );
+		r->live = qfalse;
+		VRW_Paint( r );
+		CG_VRB_Drip( next, v, -1 );
+		return;
+	}
+	if ( DotProduct( tr.plane.normal, r->n ) < 0.3f ) {
+		VRW_Stop( r, qfalse );      // a sharp crease
+		return;
+	}
+	VectorCopy( tr.endpos, r->pos );
+	VectorCopy( tr.plane.normal, r->n );
+	r->vol -= VRW_Width( r->vol ) * 0.0012f * step * r->absorb;
+	r->dist += step;
+	// now and then a bead, a short fat lump
+	if ( r->bead > 0 ) {
+		r->bead -= step;
+	} else if ( random() < dt * 0.36f ) {
+		r->bead = 0.3f + random() * 0.4f;
+	}
+	r->paint -= step;
+	if ( r->paint <= 0 ) {
+		VRW_Paint( r );
+		k = VRW_Width( r->vol ) * 0.001f * 69.99f * 0.9f;       // TTWVR units between paints
+		r->paint = k < 0.9f ? 0.9f : k;     // (no closer than this: VRW_PTS points last the run)
+	}
+}
+
+static void VRW_Update( float sec ) {
+	int i;
+
+	if ( !VRW_On() ) {
+		return;
+	}
+	vrwAcc += sec > 0.25f ? 0.25f : sec;
+	while ( vrwAcc >= 1.0f / 60 ) {
+		vrwAcc -= 1.0f / 60;
+		for ( i = 0; i < VRW_RUNS; i++ ) {
+			vrwRun_t *r = &vrwRuns[i];
+			if ( r->born && r->live ) {
+				if ( !r->numPts ) {
+					VRW_Paint( r );
+				}
+				VRW_Step( r, 1.0f / 60 );
+			}
+		}
+	}
+}
+
+static void VRW_Draw( void ) {
+	int i, j, k, life = cg_bloodTime.integer > 0 ? cg_bloodTime.integer * 1000 : 60000;
+
+	if ( !VRW_On() ) {
+		return;
+	}
+	for ( i = 0; i < VRW_RUNS; i++ ) {
+		vrwRun_t *r = &vrwRuns[i];
+		int n;
+		if ( !r->born ) {
+			continue;
+		}
+		if ( cg.time - r->born > life + 20000 || cg.time < r->born ) {
+			r->born = 0;
+			continue;
+		}
+		n = r->numPts + ( r->live ? 1 : 0 );
+		for ( j = 1; j < n; j++ ) {
+			const vrwPt_t *p0 = &r->pts[j - 1];
+			vrwPt_t live;
+			const vrwPt_t *p1;
+			polyVert_t verts[4];
+			vec3_t along, side, c0, c1;
+			if ( j == r->numPts ) {
+				VectorCopy( r->pos, live.p );
+				VectorCopy( r->n, live.n );
+				live.w = p0->w * 0.8f;
+				p1 = &live;
+			} else {
+				p1 = &r->pts[j];
+			}
+			VectorSubtract( p1->p, p0->p, along );
+			if ( VectorNormalize( along ) < 0.01f || Distance( p0->p, p1->p ) > 6.0f ) {
+				continue;
+			}
+			CrossProduct( p0->n, along, side );
+			if ( VectorNormalize( side ) < 0.1f ) {
+				continue;
+			}
+			VectorMA( p0->p, 0.05f, p0->n, c0 );
+			VectorMA( p1->p, 0.05f, p1->n, c1 );
+			for ( k = 0; k < 4; k++ ) {
+				const float *c = k < 2 ? c0 : c1;
+				float hw = 0.5f * ( k < 2 ? p0->w : p1->w ) * ( j == n - 1 && k >= 2 ? 0.4f : 1.0f );
+				float s = ( k == 0 || k == 3 ) ? -1.0f : 1.0f;
+				VectorMA( c, s * hw, side, verts[k].xyz );
+				// (the pool's picture across its middle: solid in the centre, uneven soft edges)
+				verts[k].st[0] = 0.5f + 0.42f * s;
+				verts[k].st[1] = 0.5f + 0.04f * sin( j * 1.7f + i );
+				verts[k].modulate[0] = verts[k].modulate[1] = verts[k].modulate[2] = verts[k].modulate[3] = 255;
+			}
+			trap_R_AddPolyToScene( vrwShader, 4, verts );
+		}
+	}
+}
+
 /*
 =================
 CG_VRB_AddDrops
@@ -835,6 +1155,7 @@ void CG_VRB_AddDrops( void ) {
 				if ( tr.fraction < 1.0f || tr.startsolid ) {
 					if ( d->mark && !tr.startsolid ) {
 						VRB_Mark( d, &tr );
+						VRW_Land( tr.endpos, tr.plane.normal, d->amount );
 					}
 					d->life = 0;
 					continue;
@@ -843,7 +1164,9 @@ void CG_VRB_AddDrops( void ) {
 			}
 			VectorCopy( d->pos, vrbLive[vrbNumLive++] );
 		}
+		VRW_Update( sec );
 	}
+	VRW_Draw();
 
 	// drawn
 	for ( i = 0; i < VRB_MAX; i++ ) {

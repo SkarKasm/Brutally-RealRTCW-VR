@@ -29,6 +29,7 @@ the Free Software Foundation, either version 3 of the License, or
 
 #include "cg_gore.h"
 #include "../gore/gorecore.h"
+#include "../gore/bloodruns.h"
 
 #include <vector>
 #include <algorithm>
@@ -167,6 +168,27 @@ struct Model {
 	std::vector<Surf> surfs;
 	gore::VoxelBody vb;
 	std::vector<uint8_t> island;    // filled voxels not joined to the body from the start (a flap, a pouch)
+	// the blood runs' view of the skin (bloodruns.h): all the surfaces as one mesh, built the
+	// first time it bleeds. triBase / vertBase: where each surface's own start in it
+	std::unique_ptr<blood::Topology> topo;
+	std::vector<int> triBase, vertBase;
+};
+
+// a body's blood runs (TTWVR's, bloodruns.cpp): the runs, the skin as posed for them, and the
+// ribbons they're drawn as (added to the flesh: lit as the body is, vr_goreflesh)
+struct BodyRuns {
+	blood::Bleeder bleeder;
+	std::vector<V3> posed;
+	std::vector<float> posedFor;            // the pose posed was worked out for
+	std::vector<uint8_t> alive;             // the triangles still there (not shot away)
+	int aliveFor = -1;                      // Body::rebuilds alive was worked out for
+	int lastTime = -1;
+	float acc = 0;
+	std::vector<float> rxyz, rnrm;          // the ribbons, model space
+	std::vector<unsigned char> rrgba;
+	std::vector<int> ridx;
+	bool built = false;
+	explicit BodyRuns( uint32_t seed ) : bleeder( seed ) {}
 };
 
 int rebuildsLeft = 1;               // wounds worked out again this frame (Gore_NewFrame)
@@ -216,6 +238,12 @@ struct Body {
 	bool drawValid = false;
 	std::vector<float> drawPose;
 	float drawLight[9] = {};
+	int rebuilds = 0;               // times Rebuild has worked out its skin
+	std::unique_ptr<BodyRuns> runs;
+	int fleshVerts = 0, fleshIndexes = 0;   // the flesh alone (the draw adds the runs to it)
+	std::vector<float> cxyz, cnrm;          // flesh and runs together
+	std::vector<unsigned char> crgba;
+	std::vector<int> cidx;
 };
 
 std::unique_ptr<Model> models[MAX_MODELS + 1];
@@ -763,6 +791,7 @@ void Rebuild( Body &b ) {
 	BuildSkin( b, *m );
 	b.flesh = b.vb.remesh( true );
 	b.dirty = false;
+	b.rebuilds++;
 }
 
 
@@ -1940,6 +1969,235 @@ int Gore_AnchorPose( int body, const float *pose, const goreAnchor_t *an, const 
 	return 1;
 }
 
+
+// =========================================================================== blood runs
+// Blood running down the body from its wounds, after TTWVR by KUPOkinz (code/gore/bloodruns.cpp,
+// the Dynamic Blood System hand-off). The runs walk this model's own skin as it is posed now, and
+// are drawn as thin ribbons lying on it, added to the body's flesh draw (vr_goreflesh), so they're
+// lit as the body is and cut where the skin is shot away.
+
+static blood::Settings runSettings;
+
+static const blood::Topology *RunTopology( Model &m ) {
+	if ( m.topo ) {
+		return m.topo.get();
+	}
+	std::vector<V3> pos, nrm;
+	std::vector<int> tri;
+	m.triBase.clear();
+	m.vertBase.clear();
+	for ( const Surf &sf : m.surfs ) {
+		int base = (int)pos.size();
+		m.triBase.push_back( (int)tri.size() / 3 );
+		m.vertBase.push_back( base );
+		pos.insert( pos.end(), sf.xyz.begin(), sf.xyz.end() );
+		nrm.insert( nrm.end(), sf.nrm.begin(), sf.nrm.end() );
+		for ( int i : sf.tri ) {
+			tri.push_back( base + i );
+		}
+	}
+	m.topo.reset( new blood::Topology );
+	m.topo->Build( pos, nrm, tri, 0.0005f );        // (welded: within half a millimetre)
+	return m.topo.get();
+}
+
+// the skin as posed (model units), every surface's vertexes one after another
+static void RunPose( const Model &m, const float *pose, std::vector<V3> &out ) {
+	std::vector<Xf> bones( m.numBones );
+	std::vector<char> have( m.numBones, 0 );
+	out.clear();
+	for ( const Surf &sf : m.surfs ) {
+		const bool weighted = (int)sf.wFirst.size() == sf.numVerts + 1;
+		for ( int v = 0; v < (int)sf.xyz.size(); v++ ) {
+			if ( !weighted || !pose || sf.wFirst[v + 1] <= sf.wFirst[v] ) {
+				out.push_back( sf.xyz[v] * ( 1.0f / METRES ) );        // (a rigid head)
+				continue;
+			}
+			V3 p{ 0, 0, 0 };
+			for ( int w = sf.wFirst[v]; w < sf.wFirst[v + 1]; w++ ) {
+				const Surf::Wt &wt = sf.wts[w];
+				int bn = wt.bone >= 0 && wt.bone < m.numBones ? wt.bone : 0;
+				if ( !have[bn] ) {
+					bones[bn] = PoseBone( pose, bn );
+					have[bn] = 1;
+				}
+				p = p + Point( bones[bn], wt.off ) * wt.w;
+			}
+			out.push_back( p );
+		}
+	}
+}
+
+// which triangles are still there: not shot away (those cut round a hole count as there)
+static const std::vector<uint8_t> *RunAlive( Body &b, const Model &m, BodyRuns &r ) {
+	if ( b.keep.size() != m.surfs.size() || m.triBase.size() != m.surfs.size() ) {
+		return nullptr;     // (not worked out yet: all of it)
+	}
+	if ( r.aliveFor != b.rebuilds ) {
+		r.aliveFor = b.rebuilds;
+		r.alive.assign( m.topo->NumTris(), 0 );
+		for ( size_t s = 0; s < m.surfs.size(); s++ ) {
+			const int base = m.triBase[s], nt = m.surfs[s].numTris;
+			if ( (int)b.keep[s].size() == nt ) {
+				std::fill( r.alive.begin() + base, r.alive.begin() + base + nt, 1 );
+				continue;
+			}
+			for ( int t : b.keep[s] ) {
+				if ( t >= 0 && t < nt ) {
+					r.alive[base + t] = 1;
+				}
+			}
+			for ( size_t i = 0; i + VRG_SUB_FLOATS <= b.sub[s].size(); i += VRG_SUB_FLOATS ) {
+				int t = (int)b.sub[s][i];
+				if ( t >= 0 && t < nt ) {
+					r.alive[base + t] = 1;
+				}
+			}
+		}
+	}
+	return &r.alive;
+}
+
+// the draw's flesh, and the runs' ribbons after it
+static const vrGoreDraw_t *RunsIntoDraw( Body &b ) {
+	vrGoreDraw_t &dr = b.draw;
+	BodyRuns *r = b.runs.get();
+	const int rv = r && r->built ? (int)r->rxyz.size() / 3 : 0;
+	if ( !rv || r->ridx.empty() ) {
+		dr.numFleshVerts = b.fleshVerts;
+		dr.numFleshIndexes = b.fleshIndexes;
+		dr.fleshXyz = b.fxyz.data();
+		dr.fleshNormal = b.fnrm.data();
+		dr.fleshRGBA = b.frgba.data();
+		dr.fleshIndexes = b.fidx.data();
+		return &dr;
+	}
+	const int fv = b.fleshVerts, fi = b.fleshIndexes;
+	b.cxyz.assign( b.fxyz.begin(), b.fxyz.begin() + fv * 3 );
+	b.cnrm.assign( b.fnrm.begin(), b.fnrm.begin() + fv * 3 );
+	b.crgba.assign( b.frgba.begin(), b.frgba.begin() + fv * 4 );
+	b.cidx.assign( b.fidx.begin(), b.fidx.begin() + fi );
+	b.cxyz.insert( b.cxyz.end(), r->rxyz.begin(), r->rxyz.end() );
+	b.cnrm.insert( b.cnrm.end(), r->rnrm.begin(), r->rnrm.end() );
+	b.crgba.insert( b.crgba.end(), r->rrgba.begin(), r->rrgba.end() );
+	for ( int i : r->ridx ) {
+		b.cidx.push_back( i + fv );
+	}
+	dr.numFleshVerts = fv + rv;
+	dr.numFleshIndexes = (int)b.cidx.size();
+	dr.fleshXyz = b.cxyz.data();
+	dr.fleshNormal = b.cnrm.data();
+	dr.fleshRGBA = b.crgba.data();
+	dr.fleshIndexes = b.cidx.data();
+	return &dr;
+}
+
+void Gore_RunsSettings( float unit, int maxLive, float countScale ) {
+	runSettings.unit = unit > 0.01f ? unit : 40.0f / 70.0f;
+	runSettings.maxLive = maxLive < 1 ? 1 : ( maxLive > 64 ? 64 : maxLive );
+	runSettings.maxKept = runSettings.maxLive * 3 > 64 ? 64 : runSettings.maxLive * 3;
+	runSettings.scale = countScale < 0.05f ? 0.05f : ( countScale > 2 ? 2 : countScale );
+}
+
+int Gore_Bleed( int body, const float *pose, const float restPoint[3], const float restHint[3], float size, int kind, unsigned seed ) {
+	Body *b = GetBody( body );
+	Model *m = b ? GetModel( b->model ) : nullptr;
+	goreAnchor_t an;
+	float at[3], n[3];
+	if ( !m || b->piece || !pose ) {
+		return 0;
+	}
+	float off = Gore_RestSurface( body, restPoint, restHint, 0.0f, at, n, &an );
+	if ( off < 0 || off > 4.0f || an.surf < 0 ) {
+		return 0;       // nowhere near the skin
+	}
+	const blood::Topology *t = RunTopology( *m );
+	if ( !b->runs ) {
+		b->runs.reset( new BodyRuns( seed * 2654435761u + (unsigned)body ) );
+	}
+	BodyRuns &r = *b->runs;
+	RunPose( *m, pose, r.posed );
+	r.posedFor.assign( pose, pose + m->numBones * 12 );
+	const int tri = m->triBase[an.surf] + an.tri / 3;
+	return r.bleeder.AddWound( *t, r.posed, RunAlive( *b, *m, r ), tri, an.bary, size, kind, runSettings );
+}
+
+int Gore_RunsFrame( int body, const float *pose, const float down[3], int timeMs, float *drips, int maxDrips ) {
+	Body *b = GetBody( body );
+	Model *m = b ? GetModel( b->model ) : nullptr;
+	if ( !m || !b->runs || !m->topo || !pose ) {
+		return 0;
+	}
+	BodyRuns &r = *b->runs;
+	const blood::Topology &t = *m->topo;
+	const size_t np = (size_t)m->numBones * 12;
+	int steps = 0;
+
+	// a fixed 60 Hz, at most a quarter second caught up a frame (so a VR frame rate's swings
+	// don't change how the blood behaves)
+	if ( r.lastTime < 0 || timeMs < r.lastTime ) {
+		r.lastTime = timeMs;
+	}
+	{
+		int el = timeMs - r.lastTime;
+		r.lastTime = timeMs;
+		r.acc += ( el > 250 ? 250 : el ) * 0.001f;
+		while ( r.acc >= 1.0f / 60 ) {
+			r.acc -= 1.0f / 60;
+			steps++;
+		}
+	}
+	const bool live = r.bleeder.Live();
+	const bool moved = r.posedFor.size() != np || memcmp( r.posedFor.data(), pose, sizeof( float ) * np );
+	if ( !( steps && live ) && !moved && r.built ) {
+		return 0;       // nothing new: last frame's ribbons
+	}
+	if ( moved ) {
+		RunPose( *m, pose, r.posed );
+		r.posedFor.assign( pose, pose + np );
+	}
+	const std::vector<uint8_t> *alive = RunAlive( *b, *m, r );
+	std::vector<blood::Drip> fell;
+	if ( live ) {
+		V3 dn = gore::norm( ToV3( down ) );
+		for ( int i = 0; i < steps; i++ ) {
+			r.bleeder.Step( t, r.posed, alive, dn, 1.0f / 60, runSettings, &fell );
+		}
+	}
+	r.rxyz.clear();
+	r.rnrm.clear();
+	r.rrgba.clear();
+	r.ridx.clear();
+	r.bleeder.Build( t, r.posed, alive, runSettings, 0.06f, r.rxyz, r.rnrm, r.rrgba, r.ridx, 6000 );
+	r.built = true;
+	int n = 0;
+	for ( const blood::Drip &d : fell ) {
+		if ( n >= maxDrips || !drips ) {
+			break;
+		}
+		float *o = drips + n * 6;
+		o[0] = d.pos.x; o[1] = d.pos.y; o[2] = d.pos.z;
+		o[3] = d.vel.x; o[4] = d.vel.y; o[5] = d.vel.z;
+		n++;
+	}
+	return n;
+}
+
+int Gore_RunsCount( int body, int *live ) {
+	Body *b = GetBody( body );
+	int all = 0, on = 0;
+	if ( b && b->runs ) {
+		for ( const blood::Run &r : b->runs->bleeder.Runs() ) {
+			all++;
+			on += !r.done;
+		}
+	}
+	if ( live ) {
+		*live = on;
+	}
+	return all;
+}
+
 const vrGoreDraw_t *Gore_Draw( int body, const float *pose, const float ambient[3],
 							   const float directed[3], const float lightDir[3] ) {
 	Body *b = GetBody( body );
@@ -1966,7 +2224,7 @@ const vrGoreDraw_t *Gore_Draw( int body, const float *pose, const float ambient[
 		memcpy( light + 6, lightDir, sizeof( float ) * 3 );
 		if ( b->drawValid && b->drawPose.size() == np && !memcmp( b->drawPose.data(), pose, sizeof( float ) * np ) &&
 			 !memcmp( b->drawLight, light, sizeof( light ) ) ) {
-			return &b->draw;
+			return RunsIntoDraw( *b );
 		}
 		b->drawPose.assign( pose, pose + np );
 		memcpy( b->drawLight, light, sizeof( light ) );
@@ -2041,7 +2299,9 @@ const vrGoreDraw_t *Gore_Draw( int body, const float *pose, const float ambient[
 		dr.fleshRGBA = b->frgba.data();
 		dr.fleshIndexes = b->fidx.data();
 	}
-	return &dr;
+	b->fleshVerts = dr.numFleshVerts;
+	b->fleshIndexes = dr.numFleshIndexes;
+	return RunsIntoDraw( *b );
 }
 
 }   // extern "C"
