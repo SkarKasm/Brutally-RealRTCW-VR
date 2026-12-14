@@ -88,7 +88,7 @@ struct Drip {
 };
 
 // enum for AddWound's kind
-enum { WOUND_BULLET = 0, WOUND_HEAVY = 1, WOUND_STAB = 2 };
+enum { WOUND_BULLET = 0, WOUND_HEAVY = 1, WOUND_STAB = 2, WOUND_DROP = 3 };    // DROP: blood that landed on him
 
 class Bleeder {
 public:

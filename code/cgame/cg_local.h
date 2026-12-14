@@ -2936,9 +2936,11 @@ typedef struct {
 } vrbWound_t;
 enum { VRB_ARTERY = 1, VRB_FLOW, VRB_SEEP };
 qboolean    CG_VRB_On( void );
+qboolean    CG_VRB_RunsOn( void );     // vr_bloodRuns
 qboolean    CG_VRB_Near( const vec3_t org, float radius );
 void        CG_VRB_Body( int entityNum, int numCaps, vec3_t a[], vec3_t b[], const float *r, const int *bone );
 void        CG_VRX_BloodOnBody( int entityNum, int bone, const vec3_t point, const vec3_t normal, const vec3_t dir, float amount );
+void        CG_VRGore_DropLanded( int entityNum, const vec3_t point, const vec3_t normal, float amount );     // cg_vrgore.c
 void        CG_VRB_Spurt( const vec3_t origin, const vec3_t dir, float speed, int count, float spread );
 void        CG_VRB_Drip( const vec3_t pos, const vec3_t vel, int owner );   // a drop off a wound: it marks what it lands on
 void        CG_VRB_Impact( const vec3_t point, const vec3_t dir, int entityNum );

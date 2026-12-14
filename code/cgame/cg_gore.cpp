@@ -2183,6 +2183,24 @@ int Gore_RunsFrame( int body, const float *pose, const float down[3], int timeMs
 	return n;
 }
 
+int Gore_PoseToRest( int body, const float *pose, const float in[3], float out[3] ) {
+	Body *b = GetBody( body );
+	Model *m = b ? GetModel( b->model ) : nullptr;
+	int bone, child;
+	if ( !m || !pose ) {
+		return 0;
+	}
+	if ( m->numBones == 1 ) {
+		bone = 0;
+	} else if ( !NearBone( m, pose, ToV3( in ), bone, child ) ) {
+		return 0;
+	}
+	Xf toRest = Mul( m->rest[bone], Inverse( PoseBone( pose, bone ) ) );
+	V3 r = Point( toRest, ToV3( in ) );
+	out[0] = r.x; out[1] = r.y; out[2] = r.z;
+	return 1;
+}
+
 int Gore_RunsCount( int body, int *live ) {
 	Body *b = GetBody( body );
 	int all = 0, on = 0;

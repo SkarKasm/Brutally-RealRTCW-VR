@@ -475,6 +475,8 @@ static float VRB_SegSeg( const vec3_t p0, const vec3_t p1, const vec3_t q0, cons
 }
 
 // did this drop, moving from d->last to d->pos, land on anyone drawn this frame?
+static qboolean VRW_On( void );
+static int vrbOnBodies, vrbOnWorld, vrbDebugSecond;      // vr_bloodDebug: drops that landed this second
 static qboolean VRB_HitBodies( vrDrop_t *d ) {
 	int i, j, k;
 	vec3_t lo, hi, mid;
@@ -521,8 +523,10 @@ static qboolean VRB_HitBodies( vrDrop_t *d ) {
 			}
 		}
 		if ( own && !d->clear ) {
-			// still coming out of him: it can land on him once it has left him
-			if ( bj < 0 ) {
+			// still coming out of him: it can land on him once it has left him (vr_bloodRuns:
+			// or once it has flown a moment, so the spray of a shot spatters his own shoulders
+			// and back, as TTWVR's does)
+			if ( bj < 0 || ( cg.time - d->born > 90 && VRW_On() ) ) {
 				d->clear = qtrue;
 			}
 			continue;
@@ -539,6 +543,7 @@ static qboolean VRB_HitBodies( vrDrop_t *d ) {
 			}
 			VectorMA( bq, bd->r[bj], nrm, at );
 			CG_VRX_BloodOnBody( bd->entityNum, bd->bone[bj], at, nrm, d->vel, d->amount );
+			vrbOnBodies++;
 			return qtrue;
 		}
 	}
@@ -546,6 +551,10 @@ static qboolean VRB_HitBodies( vrDrop_t *d ) {
 }
 
 static qboolean VRW_On( void );
+
+qboolean CG_VRB_RunsOn( void ) {
+	return CG_VRB_On() && VRW_On();
+}
 
 /*
 =================
@@ -1214,6 +1223,26 @@ void CG_VRB_AddDrops( void ) {
 	vrbLastUpdate = cg.time;
 	sec = dt * 0.001f;
 
+	// vr_bloodDebug 1: once a second, where the drops went (console)
+	{
+		static vmCvar_t vr_bloodDebug;
+		static qboolean reg;
+		if ( !reg ) {
+			trap_Cvar_Register( &vr_bloodDebug, "vr_bloodDebug", "0", 0 );
+			reg = qtrue;
+		}
+		trap_Cvar_Update( &vr_bloodDebug );
+		if ( vr_bloodDebug.integer && cg.time / 1000 != vrbDebugSecond ) {
+			int live = 0, k;
+			for ( k = 0; k < VRB_MAX; k++ ) {
+				live += vrbDrops[k].life != 0;
+			}
+			CG_Printf( "vr blood: %d drops in the air, %d landed on bodies, %d on the world this second\n", live, vrbOnBodies, vrbOnWorld );
+			vrbOnBodies = vrbOnWorld = 0;
+			vrbDebugSecond = cg.time / 1000;
+		}
+	}
+
 	// moved on (once a frame)
 	if ( sec > 0 ) {
 		vrbNumLive = 0;
@@ -1250,6 +1279,7 @@ void CG_VRB_AddDrops( void ) {
 				}
 				if ( tr.fraction < 1.0f || tr.startsolid ) {
 					if ( ( d->mark || d->kind == VRB_MIST ) && !tr.startsolid ) {
+						vrbOnWorld++;
 						VRB_Mark( d, &tr );
 						VRW_Land( tr.endpos, tr.plane.normal, d->amount );
 					}

@@ -842,6 +842,44 @@ static qboolean VRG_Shot( int entityNum, const vec3_t point, const vec3_t dir, i
 
 /*
 =================
+CG_VRGore_DropLanded
+
+vr_bloodRuns: a drop of blood that flew into someone (cg_vrblood.c) leaves its mark on him
+(cg_vrextras.c), and a big one runs on from there a little way, down his skin as he is now,
+the way TTWVR's does. point and normal: the world's.
+=================
+*/
+void CG_VRGore_DropLanded( int entityNum, const vec3_t point, const vec3_t normal, float amount ) {
+	vrgEnt_t *e;
+	vec3_t p, tip, n, rp, rtip, hint;
+
+	if ( amount < 0.2f || !VRG_On() || !VRG_Runs() || entityNum < 0 || entityNum >= MAX_GENTITIES ||
+		 ( cg.snap && entityNum == cg.snap->ps.clientNum ) ) {
+		return;
+	}
+	e = VRG_Ent( entityNum );
+	if ( !e || !e->numBones || cg.time - e->lastSeen > 500 || !VRG_Pose( e ) ) {
+		return;
+	}
+	if ( !e->body ) {
+		int model;
+		if ( Gore_BodiesInUse() >= 16 || ( model = VRG_Model( e->hModel, NULL ) ) <= 0 || !( e->body = Gore_NewBody( model ) ) ) {
+			return;     // (no room for one more: the mark alone)
+		}
+	}
+	VRG_ToModel( e, point, p, qfalse );
+	VectorNormalize2( normal, n );
+	VRG_ToModel( e, n, n, qtrue );
+	VectorAdd( p, n, tip );
+	if ( !Gore_PoseToRest( e->body, e->pose, p, rp ) || !Gore_PoseToRest( e->body, e->pose, tip, rtip ) ) {
+		return;
+	}
+	VectorSubtract( rtip, rp, hint );
+	Gore_Bleed( e->body, e->pose, rp, hint, 2.4f * sqrt( amount ), 3, (unsigned)cg.time * 31u + rand() );
+}
+
+/*
+=================
 CG_VRGore_Knife
 
 A knife into entityNum at point, along dir. Someone on his feet gets a slit where it went in.

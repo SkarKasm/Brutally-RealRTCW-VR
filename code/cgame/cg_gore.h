@@ -117,6 +117,8 @@ int         Gore_Bleed( int body, const float *pose, const float restPoint[3], c
 // how fast, model space), how many.
 int         Gore_RunsFrame( int body, const float *pose, const float down[3], int timeMs, float *drips, int maxDrips );
 int         Gore_RunsCount( int body, int *live );
+// a point of the pose (model space) in the rest pose, by the bone it's nearest
+int         Gore_PoseToRest( int body, const float *pose, const float in[3], float out[3] );
 
 // the body's holes and flesh to draw it in pose; light: ambient and directed colour (0..255)
 // and the direction it comes from, in the model's space. Valid until the next call for it.

@@ -283,7 +283,7 @@ int Bleeder::AddWound( const Topology &t, const std::vector<V3> &pos, const std:
 	if ( tri < 0 || tri >= t.NumTris() ) {
 		return 0;
 	}
-	const bool heavy = kind == WOUND_HEAVY, stab = kind == WOUND_STAB;
+	const bool heavy = kind == WOUND_HEAVY, stab = kind == WOUND_STAB, drop = kind == WOUND_DROP;
 	float scale = size / 2.4f;
 	scale = scale < 0.8f ? 0.8f : ( scale > 1.6f ? 1.6f : scale );
 
@@ -292,6 +292,10 @@ int Bleeder::AddWound( const Topology &t, const std::vector<V3> &pos, const std:
 	count = (int)( count * s.scale + 0.5f );
 	if ( count < 1 ) {
 		count = 1;
+	}
+	if ( drop ) {
+		count = size > 2.0f ? 2 : 1;     // (a landed drop: a run or two of its own)
+		inTurn = count;
 	}
 	float first = 0.03f + Rand() * 0.1f, gap = 0.05f + Rand() * 0.1f;
 
@@ -309,6 +313,11 @@ int Bleeder::AddWound( const Topology &t, const std::vector<V3> &pos, const std:
 		r.width = ( 0.28f + Rand() * 0.17f ) * 1.5f * scale * s.unit;
 		r.seed = Rand() * 6.28f;
 		r.freq = 0.8f + Rand() * 2;
+		if ( drop ) {       // blood that landed on him: it runs a little way, and soaks in
+			r.life = 1.0f + Rand() * 2.5f;
+			r.width *= 0.7f;
+			r.delay = 0.05f + Rand() * 0.2f;
+		}
 		if ( stab ) {       // a cut: short, slow, thin
 			r.life = 1.5f + Rand() * 2.5f;
 			r.speed *= 0.6f;
