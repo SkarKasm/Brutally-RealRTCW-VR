@@ -517,10 +517,12 @@ void Bleeder::Build( const Topology &t, const std::vector<V3> &pos, const std::v
 			}
 			int v0 = (int)xyz.size() / 3;
 			V3 q[2] = { c - side * hw, c + side * hw };
-			// TTWVR's reference blood, linear (0.224, 0.016, 0): about (130, 34, 0) on screen,
-			// darkened under the body's own lighting (vr_goreflesh)
-			float f = C[i], k = 0.62f + 0.38f * f;
-			unsigned char col[4] = { (unsigned char)( 128 * k ), (unsigned char)( ( 8 + 6 * f ) * k ), (unsigned char)( 4 * k ), 255 };
+			// the colour of the soak round the wounds (bloodatlas.tga's blood, RTCW's own body blood
+			// bpblood.tga: on average (37, 2, 0), lit as the body is), so a run and the stain it
+			// comes out of are one blood; a little darker as it dries. (vr_goreflesh multiplies by
+			// its grey detail texture twice over: on average nothing.)
+			float f = C[i], k = 0.78f + 0.22f * f;
+			unsigned char col[4] = { (unsigned char)( 40 * k + 0.5f ), (unsigned char)( 2.5f * k + 0.5f ), 0, 255 };
 			for ( int e = 0; e < 2; e++ ) {
 				xyz.push_back( q[e].x ); xyz.push_back( q[e].y ); xyz.push_back( q[e].z );
 				nrm.push_back( N[i].x ); nrm.push_back( N[i].y ); nrm.push_back( N[i].z );

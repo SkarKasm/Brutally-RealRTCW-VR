@@ -74,7 +74,7 @@ If you have questions concerning this license or the applicable additional terms
 #define MAX_STEP_CHANGE     32
 
 #define MAX_VERTS_ON_POLY   64
-#define MAX_MARK_POLYS      1024
+#define MAX_MARK_POLYS      3072        // RealRTCW-VR: blood splats on the walls (was 1024)
 
 #define STAT_MINUS          10  // num frame for '-' stats digit
 
@@ -2423,6 +2423,8 @@ void CG_AddBulletParticles( vec3_t origin, vec3_t dir, int speed, int duration, 
 //
 void    CG_InitMarkPolys( void );
 void    CG_AddMarks( void );
+void    CG_ImpactMarkStretch( qhandle_t markShader, const vec3_t origin, const vec3_t dir, const vec3_t along,
+							  float halfLen, float halfWid, float red, float green, float blue, float alpha, int duration );
 void    CG_ImpactMark( qhandle_t markShader,
 					   const vec3_t origin, const vec3_t dir,
 					   float orientation,
