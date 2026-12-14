@@ -41,6 +41,9 @@ for dir in main EE ET; do
 	for f in "$MOD_GAME_DIR/$dir"/*.pk3 "$MOD_GAME_DIR/$dir"/vr_controls.cfg; do
 		[ -f "$f" ] || continue
 		n=$(basename "$f")
+		# the game never loads a pk3 named zz_* (files.c turns zz_ back into sp_, its own sort
+		# trick for sp_pak*): downloads up to December 10 have zz_vr_bloodmatch.pk3
+		[ "$n" = zz_vr_bloodmatch.pk3 ] && n=z_vr_zbloodmatch.pk3
 		mkdir -p "$OUT/assets/$dir"
 		cp "$f" "$OUT/assets/$dir/$n"
 		echo "$dir/$n game/$dir/$n" >> "$INSTALL"

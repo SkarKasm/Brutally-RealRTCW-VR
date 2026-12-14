@@ -2,8 +2,9 @@
 # The blood on the bodies (bodyblood.tga, and the stain and the run cut from it in
 # z_vr_voxelgore.pk3) brought down to the colour of RTCW's own body blood: bodyparts/bpblood.tga
 # from pak0. Each texture keeps its own grain, shape and alpha; only its colour is scaled, channel
-# by channel, so its average (where it shows) is bpblood's. Loads after the z_vr_* pk3s
-# (zz_), so these win.
+# by channel, so its average (where it shows) is bpblood's. Name it z_vr_zbloodmatch.pk3: it
+# sorts after z_vr_assets and z_vr_voxelgore, so these win. (Not zz_*: the game never loads a pk3
+# named zz_, files.c renames those to sp_ for its own sp_pak sort trick.)
 import io, struct, sys, zipfile
 
 def read_tga(d):

@@ -1,4 +1,4 @@
-# make_bloodatlas.py <z_vr_assets.pk3> <zz_vr_bloodmatch.pk3> <z_vr_voxelgore.pk3>
+# make_bloodatlas.py <z_vr_assets.pk3> <z_vr_zbloodmatch.pk3> <z_vr_voxelgore.pk3>
 # Run after make_voxelgore_pk3.py and make_bloodmatch_pk3.py: puts the blood atlas in
 # z_vr_voxelgore.pk3 (the shader vr_gorebloodatlas, vr_voxelgore.shader), so the renderer can
 # lay every kind of blood on a body in one draw (tr_animation.c R_VRX_Decals, vrxDecalCell).
