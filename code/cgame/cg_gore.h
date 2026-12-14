@@ -42,6 +42,10 @@ typedef struct {
 void        Gore_Shutdown( void );      // frees everything (a new level)
 void        Gore_NewFrame( void );      // once a frame: wounds are worked out again one body a frame
 
+// the bones that go in bodies and heads: models/vr_gore/skeleton.obj's text (NULL: bone rods and a
+// skull shell, as before). Before any model is loaded. Returns how many bones it has.
+int         Gore_SetSkeleton( const char *text, int size );
+
 // a skeletal model: its .mds file, the pose its voxel body is made in, its bones' parents,
 // flags (1: a tag) and names (32 chars each). cell: voxel size in model units.
 int         Gore_LoadModel( const void *mds, int size, const float *restPose, int numBones,

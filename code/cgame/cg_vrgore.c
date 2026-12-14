@@ -170,6 +170,44 @@ static qboolean VRG_On( void ) {
 
 /*
 =================
+VRG_LoadSkeleton
+
+The bones inside bodies and heads (models/vr_gore/skeleton.obj, z_vr_skeleton.pk3): a whole
+skeleton, bone by bone. vr_goreSkeleton 0, or no file: the old bone rods and skull shell.
+=================
+*/
+static void VRG_LoadSkeleton( void ) {
+	static vmCvar_t vr_goreSkeleton;
+	fileHandle_t f;
+	char *buf;
+	int len, n = 0;
+
+	trap_Cvar_Register( &vr_goreSkeleton, "vr_goreSkeleton", "1", CVAR_ARCHIVE | CVAR_LATCH );
+	Gore_SetSkeleton( NULL, 0 );
+	if ( !vr_goreSkeleton.integer ) {
+		return;
+	}
+	len = trap_FS_FOpenFile( "models/vr_gore/skeleton.obj", &f, FS_READ );
+	if ( len <= 0 || !f ) {
+		if ( f ) {
+			trap_FS_FCloseFile( f );
+		}
+		return;
+	}
+	buf = malloc( len );
+	if ( buf ) {
+		trap_FS_Read( buf, len, f );
+		n = Gore_SetSkeleton( buf, len );
+		free( buf );
+	}
+	trap_FS_FCloseFile( f );
+	if ( vr_goreDebug.integer ) {
+		CG_Printf( "vr gore: skeleton: %d bones\n", n );
+	}
+}
+
+/*
+=================
 CG_VRGore_Init / CG_VRGore_Shutdown
 =================
 */
@@ -181,6 +219,7 @@ void CG_VRGore_Init( void ) {
 	memset( vrgPieces, 0, sizeof( vrgPieces ) );
 	trap_Cvar_Register( &vr_goreCell, "vr_goreVoxel", "0.4", CVAR_LATCH );   // voxel size, units (1 cm)
 	trap_Cvar_Register( &vr_goreDebug, "vr_goreDebug", "0", 0 );
+	VRG_LoadSkeleton();
 	vrgFleshShader = trap_R_RegisterShader( "vr_goreflesh" );
 	vrgInsideShader = trap_R_RegisterShader( "vr_goreinside" );
 	vrgBloodShader[0] = trap_R_RegisterShader( "vr_bodywound" );
