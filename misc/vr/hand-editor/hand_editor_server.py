@@ -15,6 +15,9 @@ MOD_MAIN = os.path.join(GAME, 'main')
 DATA = os.path.join(WEB, 'data')
 EDITS = os.path.join(DATA, 'hand_edits.json')
 BUILT = os.path.join(DATA, H.OUT_PK3)
+for _old in H.OLD_PK3S:   # a build made under the old name is the same file
+    if not os.path.exists(BUILT) and os.path.exists(os.path.join(DATA, _old)):
+        os.replace(os.path.join(DATA, _old), BUILT)
 RECEIPT = os.path.join(DATA, 'built.json')
 TOKEN = secrets.token_urlsafe(32)
 LOCK = threading.RLock()
@@ -104,6 +107,11 @@ def install():
         if os.path.exists(path):
             os.makedirs(backup, exist_ok=True)
             shutil.copy2(path, os.path.join(backup, os.path.basename(path)))
+    for old in H.OLD_PK3S:   # the old name never loaded: moved out of the way
+        path = os.path.join(MOD_MAIN, old)
+        if os.path.exists(path):
+            os.makedirs(backup, exist_ok=True)
+            shutil.move(path, os.path.join(backup, old))
     if os.path.isdir(backup):
         logline('Backed up the previous files to ' + backup)
     tmp = pk3 + '.editor-pending'
@@ -119,13 +127,14 @@ def install():
 def uninstall():
     if game_running():
         raise RuntimeError('RealRTCW is running. Close the game first.')
-    pk3 = os.path.join(MOD_MAIN, H.OUT_PK3)
-    if not os.path.exists(pk3):
+    found = [n for n in (H.OUT_PK3,) + H.OLD_PK3S if os.path.exists(os.path.join(MOD_MAIN, n))]
+    if not found:
         logline('No hand edits are installed.')
         return
     backup = new_backup_dir()
     os.makedirs(backup, exist_ok=True)
-    shutil.move(pk3, os.path.join(backup, H.OUT_PK3))
+    for n in found:
+        shutil.move(os.path.join(MOD_MAIN, n), os.path.join(backup, n))
     logline('Removed the installed hand edits (moved to %s). Your saved poses are kept.' % backup)
 
 

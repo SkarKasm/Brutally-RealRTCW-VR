@@ -18,7 +18,10 @@ import json, math, os, re, struct, zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 TABLES = json.load(open(os.path.join(HERE, 'rtcw_vr_tables.json')))
 DIGITS = ['thumb', 'index', 'middle', 'ring', 'little']
-OUT_PK3 = 'zz_vr_handedits.pk3'
+# z_vr_z...: sorts after z_vr_assets.pk3, so these hands win. Not zz_*: the game never loads a
+# pk3 named zz_ (files.c turns zz_ back into sp_, its own sort trick for sp_pak*).
+OUT_PK3 = 'z_vr_zhandedits.pk3'
+OLD_PK3S = ('zz_vr_handedits.pk3',)   # the name used until December 14, never loaded
 MDC_TAG_ANGLE_SCALE = 360.0 / 32700.0
 
 # ------------------------------------------------------------------ math (rows = axes)
@@ -122,7 +125,7 @@ class Paks:
             if not os.path.isdir(d):
                 continue
             for name in sorted(os.listdir(d), key=str.lower):
-                if not name.lower().endswith('.pk3') or name.lower() == OUT_PK3:
+                if not name.lower().endswith('.pk3') or name.lower() in (OUT_PK3,) + OLD_PK3S:
                     continue
                 try:
                     z = zipfile.ZipFile(os.path.join(d, name))

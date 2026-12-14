@@ -38,7 +38,7 @@ The white lines are the finger joints; the selected finger is yellow.
 ## Getting it into the game
 
 1. **Save poses**.
-2. **Build saved poses**: makes `zz_vr_handedits.pk3` with the edited hand models.
+2. **Build saved poses**: makes `z_vr_zhandedits.pk3` with the edited hand models.
 3. Close the game, then **Install into game**: copies the pk3 into `game\main` and writes the
    weapon sizes into `game\main\vr_handalign.txt`. The previous copies of both are backed up to
    `game\main\backup-<date>-hand-editor` first. It won't install while RealRTCW is running.
