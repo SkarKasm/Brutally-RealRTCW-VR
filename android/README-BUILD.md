@@ -41,5 +41,5 @@ Keep the same one between builds or the headset refuses to update the app over t
 - `code/client/cl_vr.c`: the same OpenXR code as on the PC, with the Android loader, the GLES
   binding, and the swapchain images attached through the driver directly (gl4es can't).
 - Quest defaults (all can be changed in game): voxel gore off, active ragdolls off,
-  `vr_goreLite 2`, `vr_realWeights 0`, `vr_physicsBudget 3`. Jolt ragdolls and the stairs fix are on.
+  `vr_realWeights 0`, `vr_physicsBudget 3`. Jolt ragdolls with the active (muscle-driven) hit reactions, the full blood (`vr_goreLite 0`) and the stairs fix are on; `vr_questDefaults` moves saved settings from older test builds over once.
 - No Steam: co-op is by IP address (`hostcoop`, `connect`).

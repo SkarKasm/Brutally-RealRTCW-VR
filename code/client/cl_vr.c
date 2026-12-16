@@ -1455,6 +1455,18 @@ void CL_VR_Init( void ) {
 	vr_hudDistance = Cvar_Get( "vr_hudDistance", "1.3", CVAR_ARCHIVE );
 	vr_debugView = Cvar_Get( "vr_debugView", "0", 0 );
 	Cvar_Get( "r_vrDiag", "0", 0 );     // 1: log renderer state and hand poses every 3 s (console)
+#ifdef __ANDROID__
+	// Quest settings that changed default after test builds had already saved the old ones:
+	// 1 (0.15): the full blood (Gore detail High) and the active ragdolls on
+	{
+		cvar_t *qd = Cvar_Get( "vr_questDefaults", "0", CVAR_ARCHIVE );
+		if ( qd->integer < 1 ) {
+			Cvar_Set( "vr_goreLite", "0" );
+			Cvar_Set( "vr_activeRagdolls", "1" );
+			Cvar_Set( "vr_questDefaults", "1" );
+		}
+	}
+#endif
 	vr_hudWidth = Cvar_Get( "vr_hudWidth", "1.5", CVAR_ARCHIVE );
 	vr_hudHeight = Cvar_Get( "vr_hudHeight", "-0.05", CVAR_ARCHIVE );
 	vr_mirror = Cvar_Get( "vr_mirror", "1", CVAR_ARCHIVE );

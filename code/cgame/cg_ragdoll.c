@@ -295,8 +295,8 @@ void CG_Ragdoll_Init( void ) {
 	trap_Cvar_Register( &vr_ragdolls, "vr_ragdolls", "1", CVAR_ARCHIVE );
 	trap_Cvar_Register( &vr_ragdollGravity, "vr_ragdollGravity", RD_GRAVITY, CVAR_ARCHIVE );
 	#ifdef __ANDROID__
-	// Quest: Jolt ragdolls only to start with; the muscle-driven hit reactions cost too much CPU
-	trap_Cvar_Register( &vr_activeRagdolls, "vr_activeRagdolls", "0", CVAR_ARCHIVE );
+	// Quest: the muscle-driven hit reactions on too (0.15), within the 3 ms physics budget
+	trap_Cvar_Register( &vr_activeRagdolls, "vr_activeRagdolls", "1", CVAR_ARCHIVE );
 #else
 	trap_Cvar_Register( &vr_activeRagdolls, "vr_activeRagdolls", "1", CVAR_ARCHIVE );
 #endif

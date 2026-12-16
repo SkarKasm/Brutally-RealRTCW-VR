@@ -1,16 +1,17 @@
-Brutally RealRTCW VR for standalone Quest 3 / 3S, version 0.14 (test build)
+Brutally RealRTCW VR for standalone Quest 3 / 3S, version 0.15 (test build)
 ===========================================================================
 
 The PC mod running on the headset itself, no PC or cable needed while you play.
 
-This first Quest build has the Jolt ragdoll physics and the fix that keeps bodies from
-sliding down stairs. To fit the headset's CPU it starts with:
+This Quest build has the Jolt ragdoll physics with the muscle-driven hit reactions (active
+ragdolls), the full blood system (Gore detail High: droplets, arterial streams, drips,
+blood on clothes) and the fix that keeps bodies from sliding down stairs. To fit the
+headset's CPU it starts with:
   - the voxel gore off (the older, lighter gore is on)      g_voxelGore 0
-  - the muscle-driven hit reactions off                      vr_activeRagdolls 0
-  - Gore detail (VR speed) on Low                            vr_goreLite 2
   - physics at 62 Hz, at most 3 ms a frame                   vr_realWeights 0, vr_physicsBudget 3
-Each one can be turned back on in the console or with the launcher's "extra console
-commands" box, for example: +set g_voxelGore 1
+If the game slows down in big fights, set Gore detail to Medium or Low in the launcher's
+settings, or turn the hit reactions off with the extra console command
++set vr_activeRagdolls 0
 
 Not in this build: the classic RealRTCW co-op mode (launcher 5 and 6 on the PC), Steam
 friend joining and Steam achievements (there is no Steam on Quest).
