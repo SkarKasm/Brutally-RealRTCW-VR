@@ -494,6 +494,33 @@ static void VR_RotateYaw( const vec3_t in, float yaw, vec3_t out ) {
 	out[2] = in[2];
 }
 
+// The aim pose is the grip pose tipped forward about their shared side axis, so the
+// side axis comes from the grip: on the Quest's own runtime the aim pose can arrive
+// turned half over about its forward axis, which drew the guns upside down.
+static void VR_AimRollFromGrip( const XrPosef *aim, const XrPosef *grip, vec3_t angles ) {
+	static const float xrFwd[3] = { 0, 0, -1 }, xrLeft[3] = { -1, 0, 0 };
+	float f[3], l[3];
+	vec3_t fwd, left, up, a;
+	float d;
+
+	VR_QuatRotate( &aim->orientation, xrFwd, f );
+	VR_QuatRotate( &grip->orientation, xrLeft, l );
+	VR_XrDirToQuake( f, fwd );
+	VR_XrDirToQuake( l, left );
+
+	// left, square to the aim direction
+	d = DotProduct( left, fwd );
+	VectorMA( left, -d, fwd, left );
+	if ( VectorNormalize( left ) < 0.1f ) {
+		return;     // grip side axis along the barrel: keep the aim pose's own angles
+	}
+	CrossProduct( fwd, left, up );
+	VR_AxisToAngles( fwd, left, up, a );
+	angles[PITCH] = a[PITCH];
+	angles[ROLL] = a[ROLL];
+	// yaw: as VR_PoseToPlay turned it
+}
+
 // raw tracking pose -> play space (turned) origin and angles
 static void VR_PoseToPlay( const XrPosef *pose, vec3_t origin, vec3_t angles ) {
 	vec3_t raw;
@@ -977,8 +1004,13 @@ static void VR_ReadInput( void ) {
 				const XrQuaternionf *q = &xr.hands[h].grip.orientation;
 				vec3_t a;
 				VR_XrQuatToAngles( q, a );
-				Com_Printf( "VRDIAG hand %d valid %d grip q %.3f %.3f %.3f %.3f -> angles %.1f %.1f %.1f | aim valid %d\n",
-					h, xr.hands[h].gripValid, q->x, q->y, q->z, q->w, a[0], a[1], a[2], xr.hands[h].aimValid );
+				const XrQuaternionf *qa = &xr.hands[h].aim.orientation;
+				vec3_t aa;
+				VR_XrQuatToAngles( qa, aa );
+				Com_Printf( "VRDIAG hand %d valid %d grip q %.3f %.3f %.3f %.3f -> angles %.1f %.1f %.1f | aim valid %d q %.3f %.3f %.3f %.3f -> %.1f %.1f %.1f | hand %.1f %.1f %.1f\n",
+					h, xr.hands[h].gripValid, q->x, q->y, q->z, q->w, a[0], a[1], a[2], xr.hands[h].aimValid,
+					qa->x, qa->y, qa->z, qa->w, aa[0], aa[1], aa[2],
+					com_vr.handAngles[h][0], com_vr.handAngles[h][1], com_vr.handAngles[h][2] );
 			}
 		}
 	}
@@ -1743,6 +1775,7 @@ static void VR_UpdateTracking( void ) {
 			if ( xr.hands[h].aimValid ) {
 				vec3_t unused;
 				VR_PoseToPlay( &xr.hands[h].aim, unused, com_vr.handAngles[h] );
+				VR_AimRollFromGrip( &xr.hands[h].aim, &xr.hands[h].grip, com_vr.handAngles[h] );
 			}
 		}
 	}
