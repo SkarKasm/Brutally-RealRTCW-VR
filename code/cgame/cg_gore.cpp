@@ -29,12 +29,16 @@ the Free Software Foundation, either version 3 of the License, or
 
 #include "cg_gore.h"
 #include "../gore/gorecore.h"
+#include "../gore/bloodruns.h"
 
 #include <vector>
 #include <algorithm>
 #include <memory>
+#include <string>
 #include <string.h>
+#include <stdio.h>
 #include <math.h>
+#include <stdlib.h>
 
 using gore::V3;
 
@@ -165,6 +169,35 @@ struct Model {
 	std::vector<Surf> surfs;
 	gore::VoxelBody vb;
 	std::vector<uint8_t> island;    // filled voxels not joined to the body from the start (a flap, a pouch)
+	// the blood runs' view of the skin (bloodruns.h): all the surfaces as one mesh, built the
+	// first time it bleeds. triBase / vertBase: where each surface's own start in it
+	std::unique_ptr<blood::Topology> topo;
+	std::vector<int> triBase, vertBase;
+	// the skin's vertices by where they are in the rest pose (FleshWeights): built the first
+	// time a body of it is shot. SKIN_GRID metres a side, each vertex as its surface and number
+	std::vector<std::vector<std::pair<int, int>>> skinGrid;
+	int sgx = 0, sgy = 0, sgz = 0;
+	V3 sgOrigin { 0, 0, 0 };
+};
+
+// what a vertex of the wound walls hangs on: up to four bones, as the skin round it does
+struct FleshWt { uint8_t bone[4]; float w[4]; };
+
+// a body's blood runs (TTWVR's, bloodruns.cpp): the runs, the skin as posed for them, and the
+// ribbons they're drawn as (added to the flesh: lit as the body is, vr_goreflesh)
+struct BodyRuns {
+	blood::Bleeder bleeder;
+	std::vector<V3> posed;
+	std::vector<float> posedFor;            // the pose posed was worked out for
+	std::vector<uint8_t> alive;             // the triangles still there (not shot away)
+	int aliveFor = -1;                      // Body::rebuilds alive was worked out for
+	int lastTime = -1;
+	float acc = 0;
+	std::vector<float> rxyz, rnrm;          // the ribbons, model space
+	std::vector<unsigned char> rrgba;
+	std::vector<int> ridx;
+	bool built = false;
+	explicit BodyRuns( uint32_t seed ) : bleeder( seed ) {}
 };
 
 int rebuildsLeft = 1;               // wounds worked out again this frame (Gore_NewFrame)
@@ -206,6 +239,12 @@ struct Body {
 	std::vector<std::vector<std::vector<SkinNode>>> triTree;    // how each was cut up (Refiner)
 	mutable std::vector<uint8_t> stays;     // CellStays' answer for each cell: 0 not asked yet, 1 stays, 2 gone
 	gore::Mesh flesh;               // the wound walls, rest pose (metres)
+	std::vector<FleshWt> fleshWt;   // and what each of its vertices hangs on (FleshWeights)
+	// the lip: a strip of flesh hanging from the skin's cut edge down past the wound walls
+	// (BuildLips), each piece of edge as two points of a skin triangle (barycentric) and the
+	// third corner of the part of it the edge is on (which way the skin is)
+	struct Lip { int surf, tri; float b[3][3]; };
+	std::vector<Lip> lips;
 	std::vector<float> fxyz, fnrm;
 	std::vector<unsigned char> frgba;
 	std::vector<int> fidx;
@@ -214,6 +253,12 @@ struct Body {
 	bool drawValid = false;
 	std::vector<float> drawPose;
 	float drawLight[9] = {};
+	int rebuilds = 0;               // times Rebuild has worked out its skin
+	std::unique_ptr<BodyRuns> runs;
+	int fleshVerts = 0, fleshIndexes = 0;   // the flesh alone (the draw adds the runs to it)
+	std::vector<float> cxyz, cnrm;          // flesh and runs together
+	std::vector<unsigned char> crgba;
+	std::vector<int> cidx;
 };
 
 std::unique_ptr<Model> models[MAX_MODELS + 1];
@@ -752,15 +797,518 @@ void BuildSkin( Body &b, const Model &m ) {
 	}
 }
 
+/*
+What the wound walls hang on. Each vertex of them once moved with one bone alone (the voxel's,
+the bone of the skin nearest it), where the skin round the hole is blended between two or
+three: at a shoulder, a hip, an elbow, the spine, wherever the body bends. So as he moved the
+walls slid out from under the skin's cut edge (gaps you could see through), and where the
+voxels on one side of a tunnel went with one bone and those on the other side with the next,
+the walls between them were pulled out of the body as he bent (an arm raised, a knee up, a
+body on its back). Now each takes the blend of the skin vertices nearest it, as the renderer
+blends the skin itself, so the walls stay inside the skin they were cut from.
+
+Only skin that hangs on the voxel's own bone, or a bone next to it, counts: in the rest pose
+an arm can lie close to the side, and a wound in the side must not go with the arm.
+*/
+const float SKIN_GRID = 1.0f * METRES;
+
+void BuildSkinGrid( Model &m ) {
+	V3 mn { 1e9f, 1e9f, 1e9f }, mx { -1e9f, -1e9f, -1e9f };
+	for ( const Surf &sf : m.surfs ) {
+		for ( const V3 &p : sf.xyz ) {
+			mn = { std::min( mn.x, p.x ), std::min( mn.y, p.y ), std::min( mn.z, p.z ) };
+			mx = { std::max( mx.x, p.x ), std::max( mx.y, p.y ), std::max( mx.z, p.z ) };
+		}
+	}
+	if ( mn.x > mx.x ) {
+		m.sgx = 0;
+		return;
+	}
+	m.sgOrigin = mn;
+	m.sgx = (int)( ( mx.x - mn.x ) / SKIN_GRID ) + 1;
+	m.sgy = (int)( ( mx.y - mn.y ) / SKIN_GRID ) + 1;
+	m.sgz = (int)( ( mx.z - mn.z ) / SKIN_GRID ) + 1;
+	m.skinGrid.assign( (size_t)m.sgx * m.sgy * m.sgz, std::vector<std::pair<int, int>>() );
+	for ( size_t s = 0; s < m.surfs.size(); s++ ) {
+		const Surf &sf = m.surfs[s];
+		if ( (int)sf.wFirst.size() != sf.numVerts + 1 ) {
+			continue;       // (no weights: a head)
+		}
+		for ( int v = 0; v < sf.numVerts; v++ ) {
+			const V3 p = sf.xyz[v];
+			int x = (int)( ( p.x - mn.x ) / SKIN_GRID ), y = (int)( ( p.y - mn.y ) / SKIN_GRID ), z = (int)( ( p.z - mn.z ) / SKIN_GRID );
+			m.skinGrid[( (size_t)z * m.sgy + y ) * m.sgx + x].push_back( { (int)s, v } );
+		}
+	}
+}
+
+// is bone a the same as b or next to it in the skeleton
+static bool BoneNear( const Model &m, int a, int b ) {
+	if ( a == b ) {
+		return true;
+	}
+	if ( a < 0 || b < 0 || a >= m.numBones || b >= m.numBones ) {
+		return false;
+	}
+	return m.parents[a] == b || m.parents[b] == a;
+}
+
+void FleshWeights( Body &b, Model &m ) {
+	const gore::Mesh &f = b.flesh;
+	b.fleshWt.resize( f.pos.size() );
+	const bool blend = !m.head && m.numBones > 1;
+	if ( blend && m.skinGrid.empty() ) {
+		BuildSkinGrid( m );
+	}
+	const int K = 6;                // the skin vertices it takes the blend of
+	const int MAX_RING = 8;         // looked for no further than this (SKIN_GRID each)
+	struct Cand { float d2; int s, v; };
+	std::vector<Cand> cand;
+	float acc[MAX_BONES];
+	std::vector<int> used;
+	for ( size_t i = 0; i < f.pos.size(); i++ ) {
+		FleshWt &fw = b.fleshWt[i];
+		const int own = f.bone[i] < m.numBones ? f.bone[i] : 0;
+		memset( &fw, 0, sizeof( fw ) );
+		fw.bone[0] = (uint8_t)own;
+		fw.w[0] = 1;
+		if ( !blend || m.sgx <= 0 ) {
+			continue;
+		}
+		const V3 p = f.pos[i];
+		const int cx = (int)floorf( ( p.x - m.sgOrigin.x ) / SKIN_GRID ), cy = (int)floorf( ( p.y - m.sgOrigin.y ) / SKIN_GRID ),
+				  cz = (int)floorf( ( p.z - m.sgOrigin.z ) / SKIN_GRID );
+		cand.clear();
+		for ( int r = 0; r <= MAX_RING; r++ ) {
+			// the shell of cells r from its own
+			for ( int z = cz - r; z <= cz + r; z++ ) {
+				for ( int y = cy - r; y <= cy + r; y++ ) {
+					for ( int x = cx - r; x <= cx + r; x++ ) {
+						if ( std::max( abs( x - cx ), std::max( abs( y - cy ), abs( z - cz ) ) ) != r ) {
+							continue;
+						}
+						if ( x < 0 || y < 0 || z < 0 || x >= m.sgx || y >= m.sgy || z >= m.sgz ) {
+							continue;
+						}
+						for ( const auto &sv : m.skinGrid[( (size_t)z * m.sgy + y ) * m.sgx + x] ) {
+							const Surf &sf = m.surfs[sv.first];
+							// its own bone among those it hangs on, or its main one next to it
+							bool ok = false;
+							float best = -1;
+							int main = -1;
+							for ( int k = sf.wFirst[sv.second]; k < sf.wFirst[sv.second + 1]; k++ ) {
+								if ( sf.wts[k].bone == own ) {
+									ok = true;
+								}
+								if ( sf.wts[k].w > best ) {
+									best = sf.wts[k].w;
+									main = sf.wts[k].bone;
+								}
+							}
+							if ( !ok && !BoneNear( m, main, own ) ) {
+								continue;
+							}
+							const V3 d = sf.xyz[sv.second] - p;
+							cand.push_back( { gore::dot( d, d ), sv.first, sv.second } );
+						}
+					}
+				}
+			}
+			// enough, and none further in the rings not yet looked at can be nearer
+			if ( (int)cand.size() >= K ) {
+				std::partial_sort( cand.begin(), cand.begin() + K, cand.end(), []( const Cand &a, const Cand &c ) { return a.d2 < c.d2; } );
+				const float reach = r * SKIN_GRID;
+				if ( cand[K - 1].d2 <= reach * reach ) {
+					break;
+				}
+			}
+		}
+		if ( cand.empty() ) {
+			continue;       // nothing near: its own bone, as before
+		}
+		const int n = std::min( K, (int)cand.size() );
+		if ( n < K ) {
+			std::sort( cand.begin(), cand.end(), []( const Cand &a, const Cand &c ) { return a.d2 < c.d2; } );
+		}
+		used.clear();
+		const float soft = ( 0.3f * METRES ) * ( 0.3f * METRES );
+		for ( int c = 0; c < n; c++ ) {
+			const Surf &sf = m.surfs[cand[c].s];
+			const float wv = 1.0f / ( cand[c].d2 + soft );
+			for ( int k = sf.wFirst[cand[c].v]; k < sf.wFirst[cand[c].v + 1]; k++ ) {
+				const int bn = sf.wts[k].bone;
+				if ( std::find( used.begin(), used.end(), bn ) == used.end() ) {
+					used.push_back( bn );
+					acc[bn] = 0;
+				}
+				acc[bn] += wv * sf.wts[k].w;
+			}
+		}
+		// the four that count most, made to add up to one
+		std::sort( used.begin(), used.end(), [&]( int a, int c ) { return acc[a] > acc[c]; } );
+		float sum = 0;
+		const int nb = std::min( 4, (int)used.size() );
+		for ( int k = 0; k < nb; k++ ) {
+			sum += acc[used[k]];
+		}
+		if ( sum <= 0 ) {
+			continue;
+		}
+		for ( int k = 0; k < 4; k++ ) {
+			fw.bone[k] = k < nb ? (uint8_t)used[k] : 0;
+			fw.w[k] = k < nb ? acc[used[k]] / sum : 0;
+		}
+	}
+}
+
+/*
+The lip. However close the wound walls and the collar come, there is a thin shell between them
+and the skin (the voxels are a centimetre; the skin is smooth), and a look into a hole at a slant,
+above all near the edge of a limb as it turns away, went in under the skin's cut edge, along
+that shell and out through the skin from inside: the uniform's inside, or nothing at all, where
+the walls should be. So each piece of the skin's cut edge has a strip of raw flesh hanging from
+it straight in, LIP_CELLS deep (past the collar, into the walls): a look under the edge meets it.
+
+An edge of what is left of a triangle is a cut edge when the skin just beyond it (in the
+triangle, away from the part it bounds) is gone. Edges are taken a cell at a time.
+*/
+const float LIP_CELLS = 2.5f;
+
+void BuildLips( Body &b, const Model &m ) {
+	b.lips.clear();
+	if ( m.head ) {
+		return;     // (heads: their own wounds, cg_vrextras.c; their holes are cut the same way though)
+	}
+	const float cell = b.vb.cell;
+	for ( size_t s = 0; s < m.surfs.size() && s < b.keep.size(); s++ ) {
+		const Surf &sf = m.surfs[s];
+		auto piece = [&]( int t, const float B[3][3] ) {
+			V3 X[3], N[3];
+			for ( int k = 0; k < 3; k++ ) {
+				X[k] = sf.xyz[sf.tri[t * 3 + k]];
+				N[k] = sf.nrm[sf.tri[t * 3 + k]];
+			}
+			V3 face = gore::cross( X[1] - X[0], X[2] - X[0] );
+			if ( gore::dot( face, face ) < 1e-14f ) {
+				return;
+			}
+			face = gore::norm( face );
+			V3 P[3];
+			for ( int k = 0; k < 3; k++ ) {
+				P[k] = X[0] * B[k][0] + X[1] * B[k][1] + X[2] * B[k][2];
+			}
+			for ( int k = 0; k < 3; k++ ) {
+				const int k1 = ( k + 1 ) % 3, k2 = ( k + 2 ) % 3;
+				const V3 e = P[k1] - P[k];
+				const float el = gore::len( e );
+				if ( el < 1e-6f ) {
+					continue;
+				}
+				V3 out = gore::norm( gore::cross( e, face ) );
+				if ( gore::dot( out, P[k2] - P[k] ) > 0 ) {
+					out = out * -1.0f;
+				}
+				const int n = std::max( 1, std::min( 12, (int)ceilf( el / cell ) ) );
+				for ( int j = 0; j < n; j++ ) {
+					const float t0 = (float)j / n, t1 = (float)( j + 1 ) / n, tm = ( t0 + t1 ) * 0.5f;
+					float bm[3];
+					for ( int q = 0; q < 3; q++ ) {
+						bm[q] = B[k][q] + ( B[k1][q] - B[k][q] ) * tm;
+					}
+					const V3 M = X[0] * bm[0] + X[1] * bm[1] + X[2] * bm[2];
+					const V3 Nm = gore::norm( N[0] * bm[0] + N[1] * bm[1] + N[2] * bm[2] );
+					if ( SkinStays( b, M + out * ( cell * 0.35f ), Nm ) ) {
+						continue;
+					}
+					Body::Lip l;
+					l.surf = (int)s;
+					l.tri = t;
+					for ( int q = 0; q < 3; q++ ) {
+						l.b[0][q] = B[k][q] + ( B[k1][q] - B[k][q] ) * t0;
+						l.b[1][q] = B[k][q] + ( B[k1][q] - B[k][q] ) * t1;
+						l.b[2][q] = B[k2][q];
+					}
+					b.lips.push_back( l );
+				}
+			}
+		};
+		// what is left of the triangles cut round the wounds
+		const std::vector<float> &sub = b.sub[s];
+		for ( size_t i = 0; i + VRG_SUB_FLOATS <= sub.size(); i += VRG_SUB_FLOATS ) {
+			float B[3][3];
+			memcpy( B, &sub[i + 1], sizeof( B ) );
+			piece( (int)sub[i], B );
+		}
+		// and those kept whole beside them
+		static const float I[3][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } };
+		if ( (int)b.keep[s].size() == sf.numTris && !b.piece ) {
+			continue;       // (untouched)
+		}
+		for ( int t : b.keep[s] ) {
+			V3 X0 = sf.xyz[sf.tri[t * 3]], X1 = sf.xyz[sf.tri[t * 3 + 1]], X2 = sf.xyz[sf.tri[t * 3 + 2]];
+			V3 c = ( X0 + X1 + X2 ) * ( 1.0f / 3 );
+			float rad = std::max( gore::len( X0 - c ), std::max( gore::len( X1 - c ), gore::len( X2 - c ) ) );
+			if ( !b.piece && !Near( b, c, rad + 3.2f * cell ) ) {
+				continue;
+			}
+			piece( t, I );
+		}
+	}
+}
+
 void Rebuild( Body &b ) {
-	const Model *m = GetModel( b.model );
+	Model *m = GetModel( b.model );
 	if ( !m ) {
 		return;
 	}
 	CountCarved( b );
 	BuildSkin( b, *m );
 	b.flesh = b.vb.remesh( true );
+	FleshWeights( b, *m );
+	BuildLips( b, *m );
 	b.dirty = false;
+	b.rebuilds++;
+}
+
+
+// --------------------------------------------------------------------------- the skeleton
+// The bones inside a body: models/vr_gore/skeleton.obj (made by misc/vr/gore_skeleton from a low
+// poly skeleton), bone by bone, each group of them fitted between two joints of the player's
+// skeleton (#seg from|to). A model takes each group between the same two joints of its own
+// skeleton (turned and scaled to them); the skull goes into a head model's own shape. The voxels
+// of flesh a bone's shape takes in become BONE (they keep the bone they move with). With no
+// skeleton (or a model without those joints) the old bone rods and skull shell are used.
+
+struct SkelPiece {
+	std::string from, to;
+	bool shell = false;             // the skull: only its surface is bone (the brains stay inside)
+	std::vector<V3> v;              // inches, the player's rest pose (the head's: its own)
+	std::vector<int> tri;
+};
+std::vector<SkelPiece> skelPieces;
+std::vector<std::pair<std::string, V3>> skelJoints;
+
+const V3 *SkelJoint( const std::string &name ) {
+	for ( auto &j : skelJoints ) {
+		if ( j.first == name ) {
+			return &j.second;
+		}
+	}
+	return nullptr;
+}
+
+int BoneByName( const char *names, int numBones, const std::string &name ) {
+	for ( int i = 0; i < numBones; i++ ) {
+		if ( !strncmp( names + i * 32, name.c_str(), 32 ) ) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+// the rotation that takes the direction a to b (p' = R p, R by rows)
+void RotBetween( V3 a, V3 b, float R[9] ) {
+	a = gore::norm( a );
+	b = gore::norm( b );
+	V3 v = gore::cross( a, b );
+	float c = gore::dot( a, b );
+	float K[9] = { 0, -v.z, v.y, v.z, 0, -v.x, -v.y, v.x, 0 }, KK[9];
+	for ( int r = 0; r < 3; r++ ) {
+		for ( int k = 0; k < 3; k++ ) {
+			KK[r * 3 + k] = K[r * 3] * K[k] + K[r * 3 + 1] * K[3 + k] + K[r * 3 + 2] * K[6 + k];
+		}
+	}
+	float f = c > -0.999f ? 1.0f / ( 1.0f + c ) : 0.0f;
+	for ( int i = 0; i < 9; i++ ) {
+		R[i] = ( i % 4 == 0 ? 1.0f : 0.0f ) + K[i] + KK[i] * f;
+	}
+}
+
+V3 RotApply( const float R[9], V3 p ) {
+	return { R[0] * p.x + R[1] * p.y + R[2] * p.z, R[3] * p.x + R[4] * p.y + R[5] * p.z, R[6] * p.x + R[7] * p.y + R[8] * p.z };
+}
+
+// a bone's shape (metres, the voxel body's space) into vb: the flesh cells it takes in at least
+// minDepth under the skin become bone. shell over 0: only the cells that near its surface.
+int VoxelizeBone( gore::VoxelBody &vb, const std::vector<V3> &v, const std::vector<int> &tri, float shell, float minDepth ) {
+	if ( v.empty() || tri.empty() ) {
+		return 0;
+	}
+	const float cell = vb.cell, reach = shell > 0 ? shell : cell * 0.6f;
+	V3 mn = v[0], mx = v[0];
+	for ( const V3 &p : v ) {
+		mn = { std::min( mn.x, p.x ), std::min( mn.y, p.y ), std::min( mn.z, p.z ) };
+		mx = { std::max( mx.x, p.x ), std::max( mx.y, p.y ), std::max( mx.z, p.z ) };
+	}
+	auto Lo = [&]( float a, float o, int n ) { return std::max( 0, std::min( n - 1, (int)floorf( ( a - reach - o ) / cell ) ) ); };
+	auto Hi = [&]( float a, float o, int n ) { return std::max( 0, std::min( n - 1, (int)floorf( ( a + reach - o ) / cell ) ) ); };
+	int x0 = Lo( mn.x, vb.origin.x, vb.nx ), x1 = Hi( mx.x, vb.origin.x, vb.nx );
+	int y0 = Lo( mn.y, vb.origin.y, vb.ny ), y1 = Hi( mx.y, vb.origin.y, vb.ny );
+	int z0 = Lo( mn.z, vb.origin.z, vb.nz ), z1 = Hi( mx.z, vb.origin.z, vb.nz );
+	if ( x1 < x0 || y1 < y0 || z1 < z0 || ( mx.x < vb.origin.x ) || ( mn.x > vb.origin.x + vb.nx * cell ) ) {
+		return 0;
+	}
+	const int sx = x1 - x0 + 1, sy = y1 - y0 + 1, sz = z1 - z0 + 1;
+	std::vector<uint8_t> mark( (size_t)sx * sy * sz, 0 );
+	auto M = [&]( int x, int y, int z ) -> uint8_t & { return mark[( (size_t)( z - z0 ) * sy + ( y - y0 ) ) * sx + ( x - x0 )]; };
+
+	// the surface: cells within reach of a triangle
+	for ( size_t t = 0; t + 2 < tri.size(); t += 3 ) {
+		V3 a = v[tri[t]], b = v[tri[t + 1]], c = v[tri[t + 2]];
+		V3 tmn { std::min( a.x, std::min( b.x, c.x ) ), std::min( a.y, std::min( b.y, c.y ) ), std::min( a.z, std::min( b.z, c.z ) ) };
+		V3 tmx { std::max( a.x, std::max( b.x, c.x ) ), std::max( a.y, std::max( b.y, c.y ) ), std::max( a.z, std::max( b.z, c.z ) ) };
+		int ax0 = std::max( x0, Lo( tmn.x, vb.origin.x, vb.nx ) ), ax1 = std::min( x1, Hi( tmx.x, vb.origin.x, vb.nx ) );
+		int ay0 = std::max( y0, Lo( tmn.y, vb.origin.y, vb.ny ) ), ay1 = std::min( y1, Hi( tmx.y, vb.origin.y, vb.ny ) );
+		int az0 = std::max( z0, Lo( tmn.z, vb.origin.z, vb.nz ) ), az1 = std::min( z1, Hi( tmx.z, vb.origin.z, vb.nz ) );
+		for ( int z = az0; z <= az1; z++ ) {
+			for ( int y = ay0; y <= ay1; y++ ) {
+				for ( int x = ax0; x <= ax1; x++ ) {
+					V3 p = vb.centre( x, y, z );
+					if ( !M( x, y, z ) && gore::len( p - TriNearest( p, a, b, c ) ) <= reach ) {
+						M( x, y, z ) = 1;
+					}
+				}
+			}
+		}
+	}
+	// inside it (a solid bone): along each row of cells, between the times a ray crosses it
+	if ( shell <= 0 ) {
+		std::vector<float> hits;
+		for ( int z = z0; z <= z1; z++ ) {
+			for ( int y = y0; y <= y1; y++ ) {
+				V3 o = vb.centre( 0, y, z );
+				o.y += cell * 1e-3f;            // (off the grid's lines: a ray along an edge counts twice)
+				o.z += cell * 2e-3f;
+				hits.clear();
+				for ( size_t t = 0; t + 2 < tri.size(); t += 3 ) {
+					V3 a = v[tri[t]], b = v[tri[t + 1]], c = v[tri[t + 2]];
+					if ( ( o.y < a.y && o.y < b.y && o.y < c.y ) || ( o.y > a.y && o.y > b.y && o.y > c.y ) ||
+						 ( o.z < a.z && o.z < b.z && o.z < c.z ) || ( o.z > a.z && o.z > b.z && o.z > c.z ) ) {
+						continue;
+					}
+					// where the line (y, z) = o crosses the triangle, in its projection on y-z
+					float d = ( b.y - a.y ) * ( c.z - a.z ) - ( c.y - a.y ) * ( b.z - a.z );
+					if ( fabsf( d ) < 1e-12f ) {
+						continue;
+					}
+					float u = ( ( o.y - a.y ) * ( c.z - a.z ) - ( c.y - a.y ) * ( o.z - a.z ) ) / d;
+					float w = ( ( b.y - a.y ) * ( o.z - a.z ) - ( o.y - a.y ) * ( b.z - a.z ) ) / d;
+					if ( u < 0 || w < 0 || u + w > 1 ) {
+						continue;
+					}
+					hits.push_back( a.x + ( b.x - a.x ) * u + ( c.x - a.x ) * w );
+				}
+				if ( hits.size() < 2 || ( hits.size() & 1 ) ) {
+					continue;       // (not closed along this row: its surface only)
+				}
+				std::sort( hits.begin(), hits.end() );
+				for ( size_t k = 0; k + 1 < hits.size(); k += 2 ) {
+					for ( int x = x0; x <= x1; x++ ) {
+						float cx = vb.centre( x, y, z ).x;
+						if ( cx >= hits[k] && cx <= hits[k + 1] ) {
+							M( x, y, z ) = 1;
+						}
+					}
+				}
+			}
+		}
+	}
+	int n = 0;
+	for ( int z = z0; z <= z1; z++ ) {
+		for ( int y = y0; y <= y1; y++ ) {
+			for ( int x = x0; x <= x1; x++ ) {
+				int i = vb.id( x, y, z );
+				if ( M( x, y, z ) && vb.state[i] == gore::SOLID && vb.depth[i] * cell >= minDepth ) {
+					vb.state[i] = gore::BONE;
+					n++;
+				}
+			}
+		}
+	}
+	return n;
+}
+
+// a skeletal model's bones from the skeleton, each group between the same two joints of its own
+// rest pose. covered[bone]: the bones the skeleton went in on (their rods are left out).
+int SkelBody( Model &m, const char *names, int numBones, std::vector<uint8_t> &covered ) {
+	int pieces = 0;
+	std::vector<V3> w;
+	covered.assign( numBones, 0 );
+	for ( const SkelPiece &sp : skelPieces ) {
+		if ( sp.from == "head" ) {
+			continue;
+		}
+		int a = BoneByName( names, numBones, sp.from ), b = BoneByName( names, numBones, sp.to );
+		const V3 *ja = SkelJoint( sp.from ), *jb = SkelJoint( sp.to );
+		if ( a < 0 || b < 0 || !ja || !jb ) {
+			continue;
+		}
+		V3 ma = ToV3( m.rest[a].t ), mb = ToV3( m.rest[b].t );
+		float lr = gore::len( *jb - *ja ), lm = gore::len( mb - ma );
+		if ( lr < 0.1f || lm < 0.1f || lm / lr < 0.4f || lm / lr > 2.5f ) {
+			continue;       // (not a man's proportions)
+		}
+		float R[9], s = lm / lr;
+		RotBetween( *jb - *ja, mb - ma, R );
+		w.resize( sp.v.size() );
+		for ( size_t i = 0; i < sp.v.size(); i++ ) {
+			w[i] = ( ma + RotApply( R, sp.v[i] - *ja ) * s ) * METRES;
+		}
+		VoxelizeBone( m.vb, w, sp.tri, sp.shell ? 0.006f : 0.0f, 0.0f );
+		// the bones from a to b (b and its parents up to a)
+		for ( int k = b; k >= 0 && k < numBones; k = m.parents[k] ) {
+			covered[k] = 1;
+			if ( k == a ) {
+				break;
+			}
+		}
+		pieces++;
+	}
+	return pieces;
+}
+
+// the skull and jaw in a head: their shape scaled into the head's (a little under its top and
+// sides), at least minDepth under the skin. Returns the cells made bone.
+int SkelHead( gore::VoxelBody &vb, const std::vector<V3> &headPos, float minDepth ) {
+	V3 hmn = headPos[0], hmx = headPos[0], smn { 1e9f, 1e9f, 1e9f }, smx { -1e9f, -1e9f, -1e9f };
+	for ( const V3 &p : headPos ) {
+		hmn = { std::min( hmn.x, p.x ), std::min( hmn.y, p.y ), std::min( hmn.z, p.z ) };
+		hmx = { std::max( hmx.x, p.x ), std::max( hmx.y, p.y ), std::max( hmx.z, p.z ) };
+	}
+	bool any = false;
+	for ( const SkelPiece &sp : skelPieces ) {
+		if ( sp.from == "head" ) {
+			for ( const V3 &p : sp.v ) {
+				V3 q = p * METRES;
+				smn = { std::min( smn.x, q.x ), std::min( smn.y, q.y ), std::min( smn.z, q.z ) };
+				smx = { std::max( smx.x, q.x ), std::max( smx.y, q.y ), std::max( smx.z, q.z ) };
+				any = true;
+			}
+		}
+	}
+	if ( !any || headPos.empty() ) {
+		return 0;
+	}
+	// fitted to the head: as long as it front to back and as wide less the ears, less the skin,
+	// from under the scalp down to the chin (a head model goes on below it, a stub of neck)
+	const float skin = 0.008f, chin = 0.22f;
+	V3 sc { ( hmx.x - hmn.x - 2 * skin ) / std::max( 1e-4f, smx.x - smn.x ), ( hmx.y - hmn.y ) * 0.88f / std::max( 1e-4f, smx.y - smn.y ),
+			( ( hmx.z - skin ) - ( hmn.z + chin * ( hmx.z - hmn.z ) ) ) / std::max( 1e-4f, smx.z - smn.z ) };
+	V3 off { ( hmn.x + hmx.x ) * 0.5f - ( smn.x + smx.x ) * 0.5f * sc.x, ( hmn.y + hmx.y ) * 0.5f - ( smn.y + smx.y ) * 0.5f * sc.y,
+			 hmx.z - skin - smx.z * sc.z };
+	int n = 0;
+	std::vector<V3> w;
+	for ( const SkelPiece &sp : skelPieces ) {
+		if ( sp.from == "head" ) {
+			w.resize( sp.v.size() );
+			for ( size_t i = 0; i < sp.v.size(); i++ ) {
+				V3 q = sp.v[i] * METRES;
+				w[i] = V3 { q.x * sc.x, q.y * sc.y, q.z * sc.z } + off;
+			}
+			n += VoxelizeBone( vb, w, sp.tri, sp.shell ? 0.009f : 0.0f, minDepth );
+		}
+	}
+	return n;
 }
 
 }   // namespace
@@ -771,6 +1319,70 @@ extern "C" {
 
 void Gore_NewFrame( void ) {
 	rebuildsLeft = 1;
+}
+
+int Gore_SetSkeleton( const char *text, int size ) {
+	skelPieces.clear();
+	skelJoints.clear();
+	if ( !text || size <= 0 ) {
+		return 0;
+	}
+	std::vector<V3> v;          // every vertex of the file (OBJ counts them from 1 across objects)
+	SkelPiece cur;
+	bool have = false;
+	size_t first = 0;
+	auto Finish = [&]() {
+		if ( have && !cur.tri.empty() ) {
+			skelPieces.push_back( std::move( cur ) );
+		}
+		cur = SkelPiece();
+		have = false;
+	};
+	const char *p = text, *end = text + size;
+	while ( p < end ) {
+		const char *e = (const char *)memchr( p, '\n', end - p );
+		std::string line( p, e ? e - p : end - p );
+		p = e ? e + 1 : end;
+		if ( !line.empty() && line.back() == '\r' ) {
+			line.pop_back();
+		}
+		if ( !line.compare( 0, 3, "#j " ) ) {
+			size_t bar = line.find( '|' );
+			V3 j;
+			if ( bar != std::string::npos && sscanf( line.c_str() + bar + 1, "%f %f %f", &j.x, &j.y, &j.z ) == 3 ) {
+				skelJoints.push_back( { line.substr( 3, bar - 3 ), j } );
+			}
+		} else if ( !line.compare( 0, 5, "#seg " ) ) {
+			Finish();
+			size_t b1 = line.find( '|', 5 ), b2 = b1 == std::string::npos ? b1 : line.find( '|', b1 + 1 );
+			if ( b2 != std::string::npos ) {
+				cur.from = line.substr( 5, b1 - 5 );
+				cur.to = line.substr( b1 + 1, b2 - b1 - 1 );
+				cur.shell = line.compare( b2 + 1, std::string::npos, "shell" ) == 0;
+				have = true;
+				first = v.size();
+			}
+		} else if ( !line.compare( 0, 2, "v " ) ) {
+			V3 q;
+			if ( sscanf( line.c_str() + 2, "%f %f %f", &q.x, &q.y, &q.z ) == 3 ) {
+				v.push_back( q );
+				if ( have ) {
+					cur.v.push_back( q );
+				}
+			}
+		} else if ( !line.compare( 0, 2, "f " ) && have ) {
+			int a, b, c;
+			if ( sscanf( line.c_str() + 2, "%d %d %d", &a, &b, &c ) == 3 ) {
+				a -= 1 + (int)first; b -= 1 + (int)first; c -= 1 + (int)first;
+				int n = (int)cur.v.size();
+				if ( a >= 0 && b >= 0 && c >= 0 && a < n && b < n && c < n ) {
+					cur.tri.push_back( a ); cur.tri.push_back( b ); cur.tri.push_back( c );
+				}
+			}
+		}
+	}
+	Finish();
+	return (int)skelPieces.size();
 }
 
 void Gore_Shutdown( void ) {
@@ -862,10 +1474,14 @@ int Gore_LoadModel( const void *data, int size, const float *restPose, int numBo
 	if ( !m->vb.build( body, cell * METRES ) ) {
 		return 0;
 	}
-	// the bones inside it
+	// the bones inside it: the skeleton's, and rods where it has none
+	std::vector<uint8_t> covered( numBones, 0 );
+	if ( !skelPieces.empty() && SkelBody( *m, names, numBones, covered ) == 0 ) {
+		covered.assign( numBones, 0 );
+	}
 	for ( int i = 0; i < numBones; i++ ) {
 		int p = parents[i];
-		if ( p < 0 || ( flags[i] & 1 ) || ( flags[p] & 1 ) ) {
+		if ( p < 0 || ( flags[i] & 1 ) || ( flags[p] & 1 ) || covered[i] || covered[p] ) {
 			continue;
 		}
 		float r = BoneRadius( names + p * 32 );
@@ -974,8 +1590,9 @@ int Gore_LoadHead( const void *data, int size, float cell ) {
 	if ( !m->vb.build( body, cell * METRES ) ) {
 		return 0;
 	}
-	// the skull: a shell from just under the scalp to 2.5 cm in
-	for ( size_t i = 0; i < m->vb.state.size(); i++ ) {
+	// the skull: the skeleton's skull and jaw, or a shell from just under the scalp to 2.5 cm in
+	int skullCells = skelPieces.empty() ? 0 : SkelHead( m->vb, body.pos, 0.006f );
+	for ( size_t i = 0; i < m->vb.state.size() && skullCells < 200; i++ ) {
 		float d = m->vb.depth[i] * m->vb.cell;
 		if ( m->vb.state[i] == gore::SOLID && d >= 0.006f && d <= 0.025f ) {
 			m->vb.state[i] = gore::BONE;
@@ -1628,6 +2245,253 @@ int Gore_AnchorPose( int body, const float *pose, const goreAnchor_t *an, const 
 	return 1;
 }
 
+
+// =========================================================================== blood runs
+// Blood running down the body from its wounds, after TTWVR by KUPOkinz (code/gore/bloodruns.cpp,
+// the Dynamic Blood System hand-off). The runs walk this model's own skin as it is posed now, and
+// are drawn as thin ribbons lying on it, added to the body's flesh draw (vr_goreflesh), so they're
+// lit as the body is and cut where the skin is shot away.
+
+static blood::Settings runSettings;
+
+static const blood::Topology *RunTopology( Model &m ) {
+	if ( m.topo ) {
+		return m.topo.get();
+	}
+	std::vector<V3> pos, nrm;
+	std::vector<int> tri;
+	m.triBase.clear();
+	m.vertBase.clear();
+	for ( const Surf &sf : m.surfs ) {
+		int base = (int)pos.size();
+		m.triBase.push_back( (int)tri.size() / 3 );
+		m.vertBase.push_back( base );
+		pos.insert( pos.end(), sf.xyz.begin(), sf.xyz.end() );
+		nrm.insert( nrm.end(), sf.nrm.begin(), sf.nrm.end() );
+		for ( int i : sf.tri ) {
+			tri.push_back( base + i );
+		}
+	}
+	m.topo.reset( new blood::Topology );
+	m.topo->Build( pos, nrm, tri, 0.0005f );        // (welded: within half a millimetre)
+	return m.topo.get();
+}
+
+// the skin as posed (model units), every surface's vertexes one after another
+static void RunPose( const Model &m, const float *pose, std::vector<V3> &out ) {
+	std::vector<Xf> bones( m.numBones );
+	std::vector<char> have( m.numBones, 0 );
+	out.clear();
+	for ( const Surf &sf : m.surfs ) {
+		const bool weighted = (int)sf.wFirst.size() == sf.numVerts + 1;
+		for ( int v = 0; v < (int)sf.xyz.size(); v++ ) {
+			if ( !weighted || !pose || sf.wFirst[v + 1] <= sf.wFirst[v] ) {
+				out.push_back( sf.xyz[v] * ( 1.0f / METRES ) );        // (a rigid head)
+				continue;
+			}
+			V3 p{ 0, 0, 0 };
+			for ( int w = sf.wFirst[v]; w < sf.wFirst[v + 1]; w++ ) {
+				const Surf::Wt &wt = sf.wts[w];
+				int bn = wt.bone >= 0 && wt.bone < m.numBones ? wt.bone : 0;
+				if ( !have[bn] ) {
+					bones[bn] = PoseBone( pose, bn );
+					have[bn] = 1;
+				}
+				p = p + Point( bones[bn], wt.off ) * wt.w;
+			}
+			out.push_back( p );
+		}
+	}
+}
+
+// which triangles are still there: not shot away (those cut round a hole count as there)
+static const std::vector<uint8_t> *RunAlive( Body &b, const Model &m, BodyRuns &r ) {
+	if ( b.keep.size() != m.surfs.size() || m.triBase.size() != m.surfs.size() ) {
+		return nullptr;     // (not worked out yet: all of it)
+	}
+	if ( r.aliveFor != b.rebuilds ) {
+		r.aliveFor = b.rebuilds;
+		r.alive.assign( m.topo->NumTris(), 0 );
+		for ( size_t s = 0; s < m.surfs.size(); s++ ) {
+			const int base = m.triBase[s], nt = m.surfs[s].numTris;
+			if ( (int)b.keep[s].size() == nt ) {
+				std::fill( r.alive.begin() + base, r.alive.begin() + base + nt, 1 );
+				continue;
+			}
+			for ( int t : b.keep[s] ) {
+				if ( t >= 0 && t < nt ) {
+					r.alive[base + t] = 1;
+				}
+			}
+			for ( size_t i = 0; i + VRG_SUB_FLOATS <= b.sub[s].size(); i += VRG_SUB_FLOATS ) {
+				int t = (int)b.sub[s][i];
+				if ( t >= 0 && t < nt ) {
+					r.alive[base + t] = 1;
+				}
+			}
+		}
+	}
+	return &r.alive;
+}
+
+// the draw's flesh, and the runs' ribbons after it
+static const vrGoreDraw_t *RunsIntoDraw( Body &b ) {
+	vrGoreDraw_t &dr = b.draw;
+	BodyRuns *r = b.runs.get();
+	const int rv = r && r->built ? (int)r->rxyz.size() / 3 : 0;
+	if ( !rv || r->ridx.empty() ) {
+		dr.numFleshVerts = b.fleshVerts;
+		dr.numFleshIndexes = b.fleshIndexes;
+		dr.fleshXyz = b.fxyz.data();
+		dr.fleshNormal = b.fnrm.data();
+		dr.fleshRGBA = b.frgba.data();
+		dr.fleshIndexes = b.fidx.data();
+		return &dr;
+	}
+	const int fv = b.fleshVerts, fi = b.fleshIndexes;
+	b.cxyz.assign( b.fxyz.begin(), b.fxyz.begin() + fv * 3 );
+	b.cnrm.assign( b.fnrm.begin(), b.fnrm.begin() + fv * 3 );
+	b.crgba.assign( b.frgba.begin(), b.frgba.begin() + fv * 4 );
+	b.cidx.assign( b.fidx.begin(), b.fidx.begin() + fi );
+	b.cxyz.insert( b.cxyz.end(), r->rxyz.begin(), r->rxyz.end() );
+	b.cnrm.insert( b.cnrm.end(), r->rnrm.begin(), r->rnrm.end() );
+	b.crgba.insert( b.crgba.end(), r->rrgba.begin(), r->rrgba.end() );
+	for ( int i : r->ridx ) {
+		b.cidx.push_back( i + fv );
+	}
+	dr.numFleshVerts = fv + rv;
+	dr.numFleshIndexes = (int)b.cidx.size();
+	dr.fleshXyz = b.cxyz.data();
+	dr.fleshNormal = b.cnrm.data();
+	dr.fleshRGBA = b.crgba.data();
+	dr.fleshIndexes = b.cidx.data();
+	return &dr;
+}
+
+void Gore_RunsSettings( float unit, int maxLive, float countScale ) {
+	runSettings.unit = unit > 0.01f ? unit : 40.0f / 70.0f;
+	runSettings.maxLive = maxLive < 1 ? 1 : ( maxLive > 64 ? 64 : maxLive );
+	runSettings.maxKept = runSettings.maxLive * 3 > 64 ? 64 : runSettings.maxLive * 3;
+	runSettings.scale = countScale < 0.05f ? 0.05f : ( countScale > 2 ? 2 : countScale );
+}
+
+int Gore_Bleed( int body, const float *pose, const float restPoint[3], const float restHint[3], float size, int kind, unsigned seed ) {
+	Body *b = GetBody( body );
+	Model *m = b ? GetModel( b->model ) : nullptr;
+	goreAnchor_t an;
+	float at[3], n[3];
+	if ( !m || b->piece || !pose ) {
+		return 0;
+	}
+	float off = Gore_RestSurface( body, restPoint, restHint, 0.0f, at, n, &an );
+	if ( off < 0 || off > 4.0f || an.surf < 0 ) {
+		return 0;       // nowhere near the skin
+	}
+	const blood::Topology *t = RunTopology( *m );
+	if ( !b->runs ) {
+		b->runs.reset( new BodyRuns( seed * 2654435761u + (unsigned)body ) );
+	}
+	BodyRuns &r = *b->runs;
+	RunPose( *m, pose, r.posed );
+	r.posedFor.assign( pose, pose + m->numBones * 12 );
+	const int tri = m->triBase[an.surf] + an.tri / 3;
+	return r.bleeder.AddWound( *t, r.posed, RunAlive( *b, *m, r ), tri, an.bary, size, kind, runSettings );
+}
+
+int Gore_RunsFrame( int body, const float *pose, const float down[3], int timeMs, float *drips, int maxDrips ) {
+	Body *b = GetBody( body );
+	Model *m = b ? GetModel( b->model ) : nullptr;
+	if ( !m || !b->runs || !m->topo || !pose ) {
+		return 0;
+	}
+	BodyRuns &r = *b->runs;
+	const blood::Topology &t = *m->topo;
+	const size_t np = (size_t)m->numBones * 12;
+	int steps = 0;
+
+	// a fixed 60 Hz, at most a quarter second caught up a frame (so a VR frame rate's swings
+	// don't change how the blood behaves)
+	if ( r.lastTime < 0 || timeMs < r.lastTime ) {
+		r.lastTime = timeMs;
+	}
+	{
+		int el = timeMs - r.lastTime;
+		r.lastTime = timeMs;
+		r.acc += ( el > 250 ? 250 : el ) * 0.001f;
+		while ( r.acc >= 1.0f / 60 ) {
+			r.acc -= 1.0f / 60;
+			steps++;
+		}
+	}
+	const bool live = r.bleeder.Live();
+	const bool moved = r.posedFor.size() != np || memcmp( r.posedFor.data(), pose, sizeof( float ) * np );
+	if ( !( steps && live ) && !moved && r.built ) {
+		return 0;       // nothing new: last frame's ribbons
+	}
+	if ( moved ) {
+		RunPose( *m, pose, r.posed );
+		r.posedFor.assign( pose, pose + np );
+	}
+	const std::vector<uint8_t> *alive = RunAlive( *b, *m, r );
+	std::vector<blood::Drip> fell;
+	if ( live ) {
+		V3 dn = gore::norm( ToV3( down ) );
+		for ( int i = 0; i < steps; i++ ) {
+			r.bleeder.Step( t, r.posed, alive, dn, 1.0f / 60, runSettings, &fell );
+		}
+	}
+	r.rxyz.clear();
+	r.rnrm.clear();
+	r.rrgba.clear();
+	r.ridx.clear();
+	r.bleeder.Build( t, r.posed, alive, runSettings, 0.06f, r.rxyz, r.rnrm, r.rrgba, r.ridx, 6000 );
+	r.built = true;
+	int n = 0;
+	for ( const blood::Drip &d : fell ) {
+		if ( n >= maxDrips || !drips ) {
+			break;
+		}
+		float *o = drips + n * 6;
+		o[0] = d.pos.x; o[1] = d.pos.y; o[2] = d.pos.z;
+		o[3] = d.vel.x; o[4] = d.vel.y; o[5] = d.vel.z;
+		n++;
+	}
+	return n;
+}
+
+int Gore_PoseToRest( int body, const float *pose, const float in[3], float out[3] ) {
+	Body *b = GetBody( body );
+	Model *m = b ? GetModel( b->model ) : nullptr;
+	int bone, child;
+	if ( !m || !pose ) {
+		return 0;
+	}
+	if ( m->numBones == 1 ) {
+		bone = 0;
+	} else if ( !NearBone( m, pose, ToV3( in ), bone, child ) ) {
+		return 0;
+	}
+	Xf toRest = Mul( m->rest[bone], Inverse( PoseBone( pose, bone ) ) );
+	V3 r = Point( toRest, ToV3( in ) );
+	out[0] = r.x; out[1] = r.y; out[2] = r.z;
+	return 1;
+}
+
+int Gore_RunsCount( int body, int *live ) {
+	Body *b = GetBody( body );
+	int all = 0, on = 0;
+	if ( b && b->runs ) {
+		for ( const blood::Run &r : b->runs->bleeder.Runs() ) {
+			all++;
+			on += !r.done;
+		}
+	}
+	if ( live ) {
+		*live = on;
+	}
+	return all;
+}
+
 const vrGoreDraw_t *Gore_Draw( int body, const float *pose, const float ambient[3],
 							   const float directed[3], const float lightDir[3] ) {
 	Body *b = GetBody( body );
@@ -1639,7 +2503,7 @@ const vrGoreDraw_t *Gore_Draw( int body, const float *pose, const float ambient[
 		Rebuild( *b );
 		rebuildsLeft--;
 		b->drawValid = false;
-		b->fidx.assign( b->flesh.idx.begin(), b->flesh.idx.end() );
+		b->fidx.clear();
 	}
 	if ( b->keep.size() != m->surfs.size() ) {
 		return nullptr;
@@ -1654,7 +2518,7 @@ const vrGoreDraw_t *Gore_Draw( int body, const float *pose, const float ambient[
 		memcpy( light + 6, lightDir, sizeof( float ) * 3 );
 		if ( b->drawValid && b->drawPose.size() == np && !memcmp( b->drawPose.data(), pose, sizeof( float ) * np ) &&
 			 !memcmp( b->drawLight, light, sizeof( light ) ) ) {
-			return &b->draw;
+			return RunsIntoDraw( *b );
 		}
 		b->drawPose.assign( pose, pose + np );
 		memcpy( b->drawLight, light, sizeof( light ) );
@@ -1687,14 +2551,34 @@ const vrGoreDraw_t *Gore_Draw( int body, const float *pose, const float ambient[
 		b->fnrm.resize( nv * 3 );
 		b->frgba.resize( nv * 4 );
 		V3 L = gore::norm( ToV3( lightDir ) );
+		const bool weighted = b->fleshWt.size() == nv;
 		for ( size_t i = 0; i < nv; i++ ) {
-			int bone = f.bone[i] < m->numBones ? f.bone[i] : 0;
-			if ( !have[bone] ) {
-				delta[bone] = Mul( PoseBone( pose, bone ), m->restInv[bone] );
-				have[bone] = 1;
+			// blended over the bones the skin round it hangs on (FleshWeights), as the renderer
+			// blends the skin
+			V3 p { 0, 0, 0 }, n { 0, 0, 0 };
+			const V3 rp = f.pos[i] * ( 1.0f / METRES );
+			for ( int k = 0; k < 4; k++ ) {
+				int bone;
+				float w;
+				if ( weighted ) {
+					bone = b->fleshWt[i].bone[k];
+					w = b->fleshWt[i].w[k];
+				} else {
+					bone = k ? 0 : f.bone[i];
+					w = k ? 0.0f : 1.0f;
+				}
+				if ( w <= 0 ) {
+					continue;
+				}
+				bone = bone < m->numBones ? bone : 0;
+				if ( !have[bone] ) {
+					delta[bone] = Mul( PoseBone( pose, bone ), m->restInv[bone] );
+					have[bone] = 1;
+				}
+				p = p + Point( delta[bone], rp ) * w;
+				n = n + Dir( delta[bone], f.nrm[i] ) * w;
 			}
-			V3 p = Point( delta[bone], f.pos[i] * ( 1.0f / METRES ) );
-			V3 n = gore::norm( Dir( delta[bone], f.nrm[i] ) );
+			n = gore::norm( n );
 			memcpy( &b->fxyz[i * 3], &p, sizeof( float ) * 3 );
 			memcpy( &b->fnrm[i * 3], &n, sizeof( float ) * 3 );
 			// raw and bloody: a thin pink-red layer under the skin, dark red muscle deeper; bone
@@ -1719,17 +2603,99 @@ const vrGoreDraw_t *Gore_Draw( int body, const float *pose, const float ambient[
 			}
 			b->frgba[i * 4 + 3] = 255;
 		}
-		if ( b->fidx.size() != f.idx.size() ) {
-			b->fidx.assign( f.idx.begin(), f.idx.end() );
+	}
+	if ( f.idx.empty() ) {
+		nv = 0;
+	}
+	b->fxyz.resize( nv * 3 );
+	b->fnrm.resize( nv * 3 );
+	b->frgba.resize( nv * 4 );
+	// the lip (BuildLips): from the skin's cut edge, posed as the renderer poses the skin, straight in
+	if ( !b->lips.empty() ) {
+		const float depth = LIP_CELLS * b->vb.cell / METRES;
+		std::vector<Xf> bones( m->numBones );
+		for ( int i = 0; i < m->numBones; i++ ) {
+			bones[i] = PoseBone( pose, i );
 		}
-		dr.numFleshVerts = (int)nv;
+		// each skin vertex an edge needs, posed once
+		std::vector<std::vector<int>> at( m->surfs.size() );
+		std::vector<V3> vp, vn;
+		auto posed = [&]( int s, int v, V3 &p, V3 &n ) {
+			std::vector<int> &a = at[s];
+			if ( a.empty() ) {
+				a.assign( m->surfs[s].numVerts, -1 );
+			}
+			if ( a[v] < 0 ) {
+				const Surf &sf = m->surfs[s];
+				V3 pp { 0, 0, 0 }, nn { 0, 0, 0 };
+				for ( int k = sf.wFirst[v]; k < sf.wFirst[v + 1]; k++ ) {
+					const Surf::Wt &w = sf.wts[k];
+					pp = pp + Point( bones[w.bone], w.off ) * w.w;
+					nn = nn + Dir( Mul( bones[w.bone], m->restInv[w.bone] ), sf.nrm[v] ) * w.w;
+				}
+				a[v] = (int)vp.size();
+				vp.push_back( pp );
+				vn.push_back( gore::norm( nn ) );
+			}
+			p = vp[a[v]];
+			n = vn[a[v]];
+		};
+		for ( const Body::Lip &l : b->lips ) {
+			const Surf &sf = m->surfs[l.surf];
+			V3 C[3], CN[3];
+			for ( int k = 0; k < 3; k++ ) {
+				posed( l.surf, sf.tri[l.tri * 3 + k], C[k], CN[k] );
+			}
+			V3 top[2], n[2], third = C[0] * l.b[2][0] + C[1] * l.b[2][1] + C[2] * l.b[2][2];
+			for ( int e = 0; e < 2; e++ ) {
+				top[e] = C[0] * l.b[e][0] + C[1] * l.b[e][1] + C[2] * l.b[e][2];
+				n[e] = gore::norm( CN[0] * l.b[e][0] + CN[1] * l.b[e][1] + CN[2] * l.b[e][2] );
+			}
+			// it faces into the hole: away from the skin it hangs from
+			V3 face = gore::norm( gore::cross( top[1] - top[0], n[0] + n[1] ) );
+			if ( gore::dot( face, third - top[0] ) > 0 ) {
+				face = face * -1.0f;
+			}
+			const V3 q[4] = { top[0], top[1], top[1] - n[1] * depth, top[0] - n[0] * depth };
+			const int base = (int)( b->fxyz.size() / 3 );
+			for ( int k = 0; k < 4; k++ ) {
+				b->fxyz.insert( b->fxyz.end(), { q[k].x, q[k].y, q[k].z } );
+				b->fnrm.insert( b->fnrm.end(), { face.x, face.y, face.z } );
+				// raw at the edge, dark muscle at the bottom (as the walls' colours)
+				const float tint[2][3] = { { 0.78f, 0.22f, 0.18f }, { 0.50f, 0.05f, 0.05f } };
+				const float *tn = tint[k < 2 ? 0 : 1];
+				float lit = gore::dot( face, gore::norm( ToV3( lightDir ) ) );
+				lit = lit < 0 ? 0 : lit;
+				for ( int c = 0; c < 3; c++ ) {
+					float v = tn[c] * ( ambient[c] + directed[c] * lit );
+					b->frgba.push_back( (unsigned char)( v > 255 ? 255 : ( v < 0 ? 0 : v ) ) );
+				}
+				b->frgba.push_back( 255 );
+			}
+			(void)base;
+		}
+	}
+	{
+		const size_t want = f.idx.size() + b->lips.size() * 6;
+		if ( b->fidx.size() != want ) {
+			b->fidx.assign( f.idx.begin(), f.idx.end() );
+			for ( size_t i = 0; i < b->lips.size(); i++ ) {
+				const int v = (int)( nv + i * 4 );
+				b->fidx.insert( b->fidx.end(), { v, v + 1, v + 2, v, v + 2, v + 3 } );
+			}
+		}
+	}
+	if ( !b->fidx.empty() ) {
+		dr.numFleshVerts = (int)( b->fxyz.size() / 3 );
 		dr.numFleshIndexes = (int)b->fidx.size();
 		dr.fleshXyz = b->fxyz.data();
 		dr.fleshNormal = b->fnrm.data();
 		dr.fleshRGBA = b->frgba.data();
 		dr.fleshIndexes = b->fidx.data();
 	}
-	return &dr;
+	b->fleshVerts = dr.numFleshVerts;
+	b->fleshIndexes = dr.numFleshIndexes;
+	return RunsIntoDraw( *b );
 }
 
 }   // extern "C"

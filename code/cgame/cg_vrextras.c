@@ -1957,6 +1957,7 @@ static void VRX_BloodLanded( int entityNum, int bone, const vec3_t point, const 
 // blood flying along dir landed on him at point (the world's), on the limb of bone
 void CG_VRX_BloodOnBody( int entityNum, int bone, const vec3_t point, const vec3_t normal, const vec3_t dir, float amount ) {
 	VRX_BloodLanded( entityNum, bone, point, normal, dir, amount, 0 );
+	CG_VRGore_DropLanded( entityNum, point, normal, amount );
 }
 
 // his own blood on his clothes under a wound (cg_vrgore.c VRG_StreamMark): a streak down the
@@ -2050,13 +2051,16 @@ static void VRX_SplatAdd( vrStained_t *st, int bone, const vec3_t local, const v
 	if ( !look ) {
 		look = graze >= 0.9f ? VRD_STREAK : VRD_DROPS;
 	}
+	// (vr_bloodRuns: as big as TTWVR's, a drop soaking out two to three times its size on cloth:
+	// at a centimetre or less, on a dark uniform, they couldn't be made out at all)
+	const float big = CG_VRB_RunsOn() ? 2.0f : 1.0f;
 	if ( look == VRD_STREAK ) {
-		size = 0.25f + 0.35f * root;
-		size = size > 0.7f ? 0.7f : size;
+		size = ( 0.25f + 0.35f * root ) * big;
+		size = size > 0.7f * big ? 0.7f * big : size;
 		stretch = 2.2f + 2.3f * graze + random();
 	} else {
-		size = 0.06f + 1.25f * root;        // (the drop's own size, soaked out about twice that on cloth)
-		size = size > 1.5f ? 1.5f : size;
+		size = ( 0.06f + 1.25f * root ) * big;        // (the drop's own size, soaked out about twice that on cloth)
+		size = size > 1.5f * big ? 1.5f * big : size;
 		sinA = 1.0f - graze * graze;
 		sinA = sinA < 0.18f ? 0.42f : sqrt( sinA );
 		stretch = 1.0f / sinA;

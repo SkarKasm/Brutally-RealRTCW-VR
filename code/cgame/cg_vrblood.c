@@ -20,7 +20,7 @@
 #define VRB_MAX         2048
 #define VRB_GRAVITY     800.0f
 #define VRB_TRACE_MS    40          // each drop checks for the world this often
-#define VRB_MAX_MARKS   40          // spots a second at most (marks share one pool)
+#define VRB_MAX_MARKS   160         // spots a second at most (marks share one pool)
 #define VRB_MAX_BODIES  16
 #define VRB_MAX_CAPS    48
 #define VRB_BREAK       7.0f        // a stream's drops further apart than this: it has broken into drops
@@ -35,6 +35,7 @@ typedef struct {
 	qboolean mark;                  // leaves a spot where it lands
 	int     owner;                  // whose blood (-1 nobody's)
 	qboolean clear;                 // out of its owner's body (before that it can't land on him)
+	qboolean glanced;               // it has skidded off something once already
 	int     prev, prevBorn;         // a stream: the drop before it, joined to it by the ribbon
 } vrDrop_t;
 
@@ -478,6 +479,8 @@ static float VRB_SegSeg( const vec3_t p0, const vec3_t p1, const vec3_t q0, cons
 }
 
 // did this drop, moving from d->last to d->pos, land on anyone drawn this frame?
+static qboolean VRW_On( void );
+static int vrbOnBodies, vrbOnWorld, vrbDebugSecond;      // vr_bloodDebug: drops that landed this second
 static qboolean VRB_HitBodies( vrDrop_t *d ) {
 	int i, j, k;
 	vec3_t lo, hi, mid;
@@ -524,8 +527,10 @@ static qboolean VRB_HitBodies( vrDrop_t *d ) {
 			}
 		}
 		if ( own && !d->clear ) {
-			// still coming out of him: it can land on him once it has left him
-			if ( bj < 0 ) {
+			// still coming out of him: it can land on him once it has left him (vr_bloodRuns:
+			// or once it has flown a moment, so the spray of a shot spatters his own shoulders
+			// and back, as TTWVR's does)
+			if ( bj < 0 || ( cg.time - d->born > 90 && VRW_On() ) ) {
 				d->clear = qtrue;
 			}
 			continue;
@@ -542,10 +547,102 @@ static qboolean VRB_HitBodies( vrDrop_t *d ) {
 			}
 			VectorMA( bq, bd->r[bj], nrm, at );
 			CG_VRX_BloodOnBody( bd->entityNum, bd->bone[bj], at, nrm, d->vel, d->amount );
+			vrbOnBodies++;
 			return qtrue;
 		}
 	}
 	return qfalse;
+}
+
+static qboolean VRW_On( void );
+
+qboolean CG_VRB_RunsOn( void ) {
+	return CG_VRB_On() && VRW_On();
+}
+
+/*
+=================
+VRB_Splat (vr_bloodRuns)
+
+The stain a drop leaves where it hits, from bloodstain physics, as TTWVR does it (KUPOkinz):
+blood 1060 kg/m3, viscosity 0.004 Pa s, surface tension 0.055 N/m. The impact angle (snapped
+to 84, 66, 52, 41, 31, 22 or 13 degrees) draws it out along the way it was going, from round
+square on to four times as long as wide at a shallow angle; how hard it hit (its Reynolds and
+Weber numbers) sets how far it spreads (1.1 to 5.5 times the drop); a hard hit throws a few
+satellite drops round it. A drop that only grazes the wall (under 0.34 of its speed into it)
+skids off along it instead (VRB_Glance). Drawn with the game's own blood spots, stretched.
+=================
+*/
+static void VRB_Splat( vrDrop_t *d, const vec3_t at, const vec3_t n, int life ) {
+	static const float snaps[7] = { 84, 66, 52, 41, 31, 22, 13 };
+	vec3_t vdir, along, side, p;
+	float speed, c, theta, best = 999, snapped = 84, elong, D, vn, Re, We, spread, r, lo, hi;
+	int i, k, sats;
+
+	speed = VectorNormalize2( d->vel, vdir );
+	if ( speed < 1 ) {
+		VectorSet( vdir, 0, 0, -1 );
+		speed = 1;
+	}
+	c = -DotProduct( n, vdir );
+	c = c < 0.05f ? 0.05f : c;
+	theta = RAD2DEG( asin( c > 1 ? 1 : c ) );
+	for ( i = 0; i < 7; i++ ) {
+		if ( fabs( snaps[i] - theta ) < best ) {
+			best = fabs( snaps[i] - theta );
+			snapped = snaps[i];
+		}
+	}
+	elong = sin( DEG2RAD( 84 ) ) / sin( DEG2RAD( snapped > 2 ? snapped : 2 ) );
+	elong = elong < 1 ? 1 : ( elong > 4 ? 4 : elong );
+	// the drop: its size in metres, how fast it hit (into the wall), RealRTCW's 40 units a metre
+	D = d->size * 0.008f;
+	vn = speed * c / 40.0f;
+	Re = 1060.0f * vn * D / 0.004f;
+	We = 1060.0f * vn * vn * D / 0.055f;
+	spread = 0.61f * pow( Re * sqrt( We ) + 1, 1.0f / 6.0f );       // (Scheller & Bousfield: 0.61 (Re^2 Oh)^1/6)
+	spread = spread < 1.1f ? 1.1f : ( spread > 5.5f ? 5.5f : spread );
+	r = D * spread * 40.0f * 0.5f;      // the stain's half width, units
+	lo = d->kind == VRB_MIST ? 0.25f : d->kind == VRB_GLOB ? 0.9f : 0.5f;
+	hi = d->kind == VRB_MIST ? 1.2f : d->kind == VRB_GLOB ? 3.5f : 1.8f;
+	r = r < lo ? lo : ( r > hi ? hi : r );
+	VectorMA( vdir, c, n, along );      // the way it was going, along the wall
+	if ( VectorNormalize( along ) < 0.01f ) {
+		PerpendicularVector( along, n );
+	}
+	CrossProduct( n, along, side );
+	// (a long streak lies ahead of where it first touched: the tail runs on the way it went)
+	VectorMA( at, r * ( elong - 1 ) * 0.5f, along, p );
+	CG_ImpactMarkStretch( vrbDots[rand() % 5], p, n, along, r * elong, r, 1, 1, 1, 1, life );
+	// a hard hit: satellite drops thrown out round it, most of them ahead
+	if ( We > 200 && spread > 2 ) {
+		sats = We > 600 ? 3 + rand() % 4 : 2 + rand() % 3;
+		for ( k = 0; k < sats; k++ ) {
+			float ahead = r * elong * ( 1.2f + random() * 1.8f ), off = crandom() * r * 1.6f, sr = r * ( 0.15f + random() * 0.2f );
+			VectorMA( at, ahead, along, p );
+			VectorMA( p, off, side, p );
+			CG_ImpactMarkStretch( vrbDots[rand() % 5], p, n, along, sr * ( 1 + ( elong - 1 ) * 0.6f ), sr, 1, 1, 1, 1, life );
+		}
+	}
+}
+
+// a drop that only grazes a surface skids off along it (TTWVR: its speed into it under 0.34 of
+// its speed), leaving a thin streak where it touched
+static qboolean VRB_Glance( vrDrop_t *d, const trace_t *tr ) {
+	float speed = VectorLength( d->vel ), vn = -DotProduct( d->vel, tr->plane.normal );
+
+	if ( d->glanced || speed < 60 || vn < 0 || vn >= 0.34f * speed || !VRW_On() ) {
+		return qfalse;
+	}
+	d->glanced = qtrue;
+	if ( d->kind != VRB_MIST || ( rand() & 1 ) ) {
+		VRB_Splat( d, tr->endpos, tr->plane.normal, cg_bloodTime.integer > 0 ? cg_bloodTime.integer * 1000 : 60000 );
+	}
+	VectorMA( d->vel, vn, tr->plane.normal, d->vel );      // along the surface,
+	VectorScale( d->vel, 0.6f, d->vel );                    // slowed
+	VectorMA( tr->endpos, 0.3f, tr->plane.normal, d->pos );
+	VectorCopy( d->pos, d->traced );
+	return qtrue;
 }
 
 static void VRB_Mark( vrDrop_t *d, const trace_t *tr ) {
@@ -560,6 +657,10 @@ static void VRB_Mark( vrDrop_t *d, const trace_t *tr ) {
 		return;
 	}
 	vrbMarksThisSecond++;
+	if ( VRW_On() ) {
+		VRB_Splat( d, tr->endpos, tr->plane.normal, cg_bloodTime.integer > 0 ? cg_bloodTime.integer * 1000 : 60000 );
+		return;
+	}
 	r = d->kind == VRB_GLOB ? 2.0f + random() * 3.5f : d->kind == VRB_DRIP ? 1.0f + random() * 1.5f : 1.5f + random() * 2.0f;
 	CG_ImpactMark( vrbDots[rand() % 5], tr->endpos, tr->plane.normal, random() * 360, 1, 1, 1, 1, qfalse, r, qfalse,
 				   cg_bloodTime.integer > 0 ? cg_bloodTime.integer * 1000 : 60000 );
@@ -773,6 +874,326 @@ static void VRB_Quad( qhandle_t shader, const vec3_t a, const vec3_t b, float w,
 	trap_R_AddPolyToScene( shader, 4, verts );
 }
 
+
+/*
+=================
+Wall runs (vr_bloodRuns)
+
+Blood that lands on a wall collects, and once enough has gathered in one place it runs down
+the wall, the way TTWVR's does (KUPOkinz's Dynamic Blood System, its world runs): it wanders a
+little as it goes, fast while there's a lot of it and slowing as the wall soaks it up, with the
+odd fat bead in it, and stops, or drips off an overhang, or pools where the wall turns into a
+floor, or falls off an edge. All of TTWVR's numbers, its lengths and speeds scaled from its 70
+units a metre to RealRTCW's 40 (VRW_UNIT). Drawn as a ribbon of RTCW-VR's own pool blood
+(vr_bloodpool, its middle across the width: soft, uneven edges) laid on the wall.
+=================
+*/
+#define VRW_UNIT        ( 40.0f / 70.0f )
+#define VRW_CELLS       64
+#define VRW_RUNS        64          // kept (drawn)
+#define VRW_LIVE        32          // running at once
+#define VRW_PTS         48
+#define VRW_CELL        2.0f        // units: where blood collects (TTWVR's 1.2, made bigger: fewer drops land here)
+#define VRW_START       0.08f       // how much a cell takes to start running
+#define VRW_PER_DROP    0.25f       // a landed drop's blood (its size squared) in TTWVR's measure
+
+typedef struct {
+	vec3_t  pos, n;
+	float   vol;
+	int     time;
+} vrwCell_t;
+
+typedef struct {
+	vec3_t  p, n;
+	float   w;                  // painted width, units
+} vrwPt_t;
+
+typedef struct {
+	int     born;               // 0: free
+	qboolean live;
+	vec3_t  pos, n;
+	float   vol, age, phase, mspeed, thick, bend, f16, f17, f18, absorb;
+	float   dist, paint, bead;  // TTWVR units run; to the next point painted; a bead's length left
+	int     numPts;
+	vrwPt_t pts[VRW_PTS];
+} vrwRun_t;
+
+static vrwCell_t vrwCells[VRW_CELLS];
+static vrwRun_t vrwRuns[VRW_RUNS];
+static int vrwNextRun;
+static float vrwAcc;
+static qhandle_t vrwShader;
+static vmCvar_t vr_bloodRunsCvar;
+static qboolean vrwRegistered;
+
+static qboolean VRW_On( void ) {
+	if ( !vrwRegistered ) {
+		trap_Cvar_Register( &vr_bloodRunsCvar, "vr_bloodRuns", "1", CVAR_ARCHIVE );
+		vrwRegistered = qtrue;
+		vrwShader = trap_R_RegisterShader( "vr_bloodpool" );
+	}
+	trap_Cvar_Update( &vr_bloodRunsCvar );
+	return vr_bloodRunsCvar.integer && vrwShader;
+}
+
+static float VRW_Gauss( void ) {
+	return ( random() + random() + random() + random() - 2.0f ) * 1.732f;
+}
+
+// a run's width (mm) for how much blood it carries
+static float VRW_Width( float vol ) {
+	float w = sqrt( vol > 0 ? vol : 0 ) * 14.0f + 3.5f;
+	return w < 3.5f ? 3.5f : ( w > 10.0f ? 10.0f : w );
+}
+
+static void VRW_Start( const vec3_t pos, const vec3_t n, float vol ) {
+	vrwRun_t *r = NULL;
+	int i, live = 0;
+
+	for ( i = 0; i < VRW_RUNS; i++ ) {
+		live += vrwRuns[i].born && vrwRuns[i].live;
+	}
+	if ( live >= VRW_LIVE ) {
+		return;
+	}
+	// a free one, else the oldest that has stopped
+	for ( i = 0; i < VRW_RUNS && !r; i++ ) {
+		if ( !vrwRuns[i].born ) {
+			r = &vrwRuns[i];
+		}
+	}
+	for ( i = 0; i < VRW_RUNS && !r; i++ ) {
+		vrwRun_t *k = &vrwRuns[( vrwNextRun + i ) % VRW_RUNS];
+		if ( !k->live ) {
+			r = k;
+			vrwNextRun = ( vrwNextRun + i + 1 ) % VRW_RUNS;
+		}
+	}
+	if ( !r ) {
+		return;
+	}
+	memset( r, 0, sizeof( *r ) );
+	r->born = cg.time ? cg.time : 1;
+	r->live = qtrue;
+	VectorCopy( pos, r->pos );
+	VectorCopy( n, r->n );
+	r->vol = vol;
+	r->phase = random() * 6.28f;
+	r->mspeed = 0.6f + random() * 1.6f;
+	r->thick = exp( VRW_Gauss() * 0.42f );
+	r->thick = r->thick < 0.5f ? 0.5f : ( r->thick > 2.2f ? 2.2f : r->thick );
+	r->bend = VRW_Gauss() * 0.06f;
+	r->f16 = 0.25f + random() * 0.45f;
+	r->f17 = 0.9f + random() * 0.9f;
+	r->f18 = random() * 6.28f;
+	r->absorb = random() < 0.3f ? 3.0f + random() * 3.0f : 0.55f + random() * 1.15f;     // 30 % soak in fast
+}
+
+// a drop landed on the world: on a wall, its blood collects (1.2 x 1.2 cells that forget after 30 s)
+static void VRW_Land( const vec3_t pos, const vec3_t n, float amount ) {
+	vrwCell_t *c = NULL, *oldest = &vrwCells[0];
+	int i;
+
+	if ( fabs( n[2] ) >= 0.6f || !VRW_On() ) {
+		return;
+	}
+	for ( i = 0; i < VRW_CELLS; i++ ) {
+		vrwCell_t *k = &vrwCells[i];
+		if ( k->time && cg.time - k->time > 30000 ) {
+			k->time = 0;
+		}
+		if ( k->time && fabs( k->pos[0] - pos[0] ) < VRW_CELL && fabs( k->pos[1] - pos[1] ) < VRW_CELL &&
+			 fabs( k->pos[2] - pos[2] ) < VRW_CELL && DotProduct( k->n, n ) > 0.7f ) {
+			c = k;
+			break;
+		}
+		if ( !k->time || k->time < oldest->time ) {
+			oldest = k;
+		}
+	}
+	if ( !c ) {
+		c = oldest;
+		memset( c, 0, sizeof( *c ) );
+		VectorCopy( pos, c->pos );
+		VectorCopy( n, c->n );
+	}
+	c->vol += amount * VRW_PER_DROP;
+	c->time = cg.time ? cg.time : 1;
+	if ( c->vol >= VRW_START ) {
+		VRW_Start( c->pos, c->n, c->vol );
+		c->vol = 0;
+	}
+}
+
+static void VRW_Paint( vrwRun_t *r ) {
+	float w, painted;
+	vrwPt_t *p;
+
+	if ( r->numPts >= VRW_PTS ) {
+		return;
+	}
+	w = sqrt( r->vol > 0 ? r->vol : 0 ) * 12.0f + 2.5f;
+	painted = ( w > 3 ? w : 3 ) * ( 1 + 0.22f * sin( r->dist * r->f16 + r->phase ) + 0.12f * sin( r->dist * r->f17 + r->f18 ) ) *
+			  ( 1 + 0.9f * exp( -r->dist / 1.2f ) ) * r->thick * ( r->bead > 0 ? 1.6f : 1.0f );
+	painted = painted > 10 ? 10 : painted;
+	p = &r->pts[r->numPts++];
+	VectorCopy( r->pos, p->p );
+	VectorCopy( r->n, p->n );
+	p->w = painted * 0.06999f * VRW_UNIT;      // mm to units
+}
+
+static void VRW_Stop( vrwRun_t *r, qboolean drip ) {
+	r->live = qfalse;
+	VRW_Paint( r );
+	if ( drip ) {
+		vec3_t v = { 0, 0, 0 };
+		CG_VRB_Drip( r->pos, v, -1 );
+	}
+}
+
+// one fixed 60 Hz step of a run
+static void VRW_Step( vrwRun_t *r, float dt ) {
+	vec3_t d, side, next, a, b;
+	float dl, theta, speed, step, k;
+	trace_t tr;
+
+	r->age += dt;
+	VectorSet( d, 0, 0, -1 );
+	VectorMA( d, -DotProduct( d, r->n ), r->n, d );
+	if ( r->n[2] > 0.6f ) {
+		// it has reached a floor: a little pool
+		CG_ImpactMark( vrwShader, r->pos, r->n, random() * 360, 1, 1, 1, 1, qfalse, 1.5f + sqrt( r->vol ) * 12.0f, qfalse,
+					   cg_bloodTime.integer > 0 ? cg_bloodTime.integer * 1000 : 60000 );
+		VRW_Stop( r, qfalse );
+		return;
+	}
+	dl = VectorNormalize( d );
+	if ( dl < 0.3f || r->age > 20 || r->vol <= 0.008f ) {
+		VRW_Stop( r, r->n[2] < -0.3f && r->vol > 0.003f );
+		return;
+	}
+	// it wanders
+	r->phase += 2 * r->mspeed * dt;
+	theta = sin( r->phase ) * 0.07f + r->bend + VRW_Gauss() * 0.03f;
+	CrossProduct( r->n, d, side );
+	VectorScale( d, cos( theta ), d );
+	VectorMA( d, sin( theta ), side, d );
+	speed = r->vol * 30 + 1;
+	speed = ( speed < 1 ? 1 : ( speed > 9 ? 9 : speed ) ) * 0.7f;      // TTWVR units a second
+	step = speed * dt;
+	VectorMA( r->pos, step * VRW_UNIT, d, next );
+	// the wall under where it goes next
+	VectorMA( next, 0.6f * VRW_UNIT, r->n, a );
+	VectorMA( next, -0.8f * VRW_UNIT, r->n, b );
+	trap_CM_BoxTrace( &tr, a, b, NULL, NULL, 0, MASK_SOLID );
+	if ( tr.startsolid || tr.fraction >= 1.0f ) {
+		// off an edge: it falls
+		vec3_t v;
+		VectorScale( d, speed * VRW_UNIT * 0.5f, v );
+		r->live = qfalse;
+		VRW_Paint( r );
+		CG_VRB_Drip( next, v, -1 );
+		return;
+	}
+	if ( DotProduct( tr.plane.normal, r->n ) < 0.3f ) {
+		VRW_Stop( r, qfalse );      // a sharp crease
+		return;
+	}
+	VectorCopy( tr.endpos, r->pos );
+	VectorCopy( tr.plane.normal, r->n );
+	r->vol -= VRW_Width( r->vol ) * 0.0012f * step * r->absorb;
+	r->dist += step;
+	// now and then a bead, a short fat lump
+	if ( r->bead > 0 ) {
+		r->bead -= step;
+	} else if ( random() < dt * 0.36f ) {
+		r->bead = 0.3f + random() * 0.4f;
+	}
+	r->paint -= step;
+	if ( r->paint <= 0 ) {
+		VRW_Paint( r );
+		k = VRW_Width( r->vol ) * 0.001f * 69.99f * 0.9f;       // TTWVR units between paints
+		r->paint = k < 0.9f ? 0.9f : k;     // (no closer than this: VRW_PTS points last the run)
+	}
+}
+
+static void VRW_Update( float sec ) {
+	int i;
+
+	if ( !VRW_On() ) {
+		return;
+	}
+	vrwAcc += sec > 0.25f ? 0.25f : sec;
+	while ( vrwAcc >= 1.0f / 60 ) {
+		vrwAcc -= 1.0f / 60;
+		for ( i = 0; i < VRW_RUNS; i++ ) {
+			vrwRun_t *r = &vrwRuns[i];
+			if ( r->born && r->live ) {
+				if ( !r->numPts ) {
+					VRW_Paint( r );
+				}
+				VRW_Step( r, 1.0f / 60 );
+			}
+		}
+	}
+}
+
+static void VRW_Draw( void ) {
+	int i, j, k, life = cg_bloodTime.integer > 0 ? cg_bloodTime.integer * 1000 : 60000;
+
+	if ( !VRW_On() ) {
+		return;
+	}
+	for ( i = 0; i < VRW_RUNS; i++ ) {
+		vrwRun_t *r = &vrwRuns[i];
+		int n;
+		if ( !r->born ) {
+			continue;
+		}
+		if ( cg.time - r->born > life + 20000 || cg.time < r->born ) {
+			r->born = 0;
+			continue;
+		}
+		n = r->numPts + ( r->live ? 1 : 0 );
+		for ( j = 1; j < n; j++ ) {
+			const vrwPt_t *p0 = &r->pts[j - 1];
+			vrwPt_t live;
+			const vrwPt_t *p1;
+			polyVert_t verts[4];
+			vec3_t along, side, c0, c1;
+			if ( j == r->numPts ) {
+				VectorCopy( r->pos, live.p );
+				VectorCopy( r->n, live.n );
+				live.w = p0->w * 0.8f;
+				p1 = &live;
+			} else {
+				p1 = &r->pts[j];
+			}
+			VectorSubtract( p1->p, p0->p, along );
+			if ( VectorNormalize( along ) < 0.01f || Distance( p0->p, p1->p ) > 6.0f ) {
+				continue;
+			}
+			CrossProduct( p0->n, along, side );
+			if ( VectorNormalize( side ) < 0.1f ) {
+				continue;
+			}
+			VectorMA( p0->p, 0.05f, p0->n, c0 );
+			VectorMA( p1->p, 0.05f, p1->n, c1 );
+			for ( k = 0; k < 4; k++ ) {
+				const float *c = k < 2 ? c0 : c1;
+				float hw = 0.5f * ( k < 2 ? p0->w : p1->w ) * ( j == n - 1 && k >= 2 ? 0.4f : 1.0f );
+				float s = ( k == 0 || k == 3 ) ? -1.0f : 1.0f;
+				VectorMA( c, s * hw, side, verts[k].xyz );
+				// (the pool's picture across its middle: solid in the centre, uneven soft edges)
+				verts[k].st[0] = 0.5f + 0.42f * s;
+				verts[k].st[1] = 0.5f + 0.04f * sin( j * 1.7f + i );
+				verts[k].modulate[0] = verts[k].modulate[1] = verts[k].modulate[2] = verts[k].modulate[3] = 255;
+			}
+			trap_R_AddPolyToScene( vrwShader, 4, verts );
+		}
+	}
+}
+
 /*
 =================
 CG_VRB_AddDrops
@@ -806,6 +1227,26 @@ void CG_VRB_AddDrops( void ) {
 	vrbLastUpdate = cg.time;
 	sec = dt * 0.001f;
 
+	// vr_bloodDebug 1: once a second, where the drops went (console)
+	{
+		static vmCvar_t vr_bloodDebug;
+		static qboolean reg;
+		if ( !reg ) {
+			trap_Cvar_Register( &vr_bloodDebug, "vr_bloodDebug", "0", 0 );
+			reg = qtrue;
+		}
+		trap_Cvar_Update( &vr_bloodDebug );
+		if ( vr_bloodDebug.integer && cg.time / 1000 != vrbDebugSecond ) {
+			int live = 0, k;
+			for ( k = 0; k < VRB_MAX; k++ ) {
+				live += vrbDrops[k].life != 0;
+			}
+			CG_Printf( "vr blood: %d drops in the air, %d landed on bodies, %d on the world this second\n", live, vrbOnBodies, vrbOnWorld );
+			vrbOnBodies = vrbOnWorld = 0;
+			vrbDebugSecond = cg.time / 1000;
+		}
+	}
+
 	// moved on (once a frame)
 	if ( sec > 0 ) {
 		vrbNumLive = 0;
@@ -832,13 +1273,19 @@ void CG_VRB_AddDrops( void ) {
 				d->life = 0;
 				continue;
 			}
-			if ( d->kind != VRB_MIST && cg.time - d->lastTrace >= VRB_TRACE_MS ) {
+			// (vr_bloodRuns: the mist too lands, a cone of fine streaks on the wall behind)
+			if ( ( d->kind != VRB_MIST || VRW_On() ) && cg.time - d->lastTrace >= VRB_TRACE_MS ) {
 				trace_t tr;
 				trap_CM_BoxTrace( &tr, d->traced, d->pos, NULL, NULL, 0, MASK_SOLID );
 				d->lastTrace = cg.time;
+				if ( !tr.startsolid && tr.fraction < 1.0f && VRB_Glance( d, &tr ) ) {
+					continue;
+				}
 				if ( tr.fraction < 1.0f || tr.startsolid ) {
-					if ( d->mark && !tr.startsolid ) {
+					if ( ( d->mark || d->kind == VRB_MIST ) && !tr.startsolid ) {
+						vrbOnWorld++;
 						VRB_Mark( d, &tr );
+						VRW_Land( tr.endpos, tr.plane.normal, d->amount );
 					}
 					d->life = 0;
 					continue;
@@ -847,7 +1294,9 @@ void CG_VRB_AddDrops( void ) {
 			}
 			VectorCopy( d->pos, vrbLive[vrbNumLive++] );
 		}
+		VRW_Update( sec );
 	}
+	VRW_Draw();
 
 	// drawn
 	for ( i = 0; i < VRB_MAX; i++ ) {

@@ -266,17 +266,61 @@ Mesh VoxelBody::remesh(bool onlyWounds) const {
     // nearly every row of a body with a few bullet holes in it), and the others only between
     // the first and the last of them. rowFirst, rowLast: those, -1 for a row with none.
     std::vector<short> rowFirst, rowLast;
+    // RealRTCW-VR: the collar. The wall alone stops where the carved cells meet the outside,
+    // up to half a cell under the skin, and the skin's cut edge is jagged by a cell (it goes
+    // where a point a cell in from it is carved, BuildSkin): between the two the eye saw past
+    // the wound into the body, or out through the far side of a limb. So the body's own
+    // surface is drawn in flesh too wherever it is within COLLAR cells of a wound, pushed in
+    // under the skin (below): hidden where the skin stays, raw flesh where it is cut away.
+    // nearW: 1 for a cell within COLLAR of a carved one (the carved ones too).
+    const int COLLAR = 3;
+    static std::vector<uint8_t> nearW;
     if (onlyWounds) {
         rowFirst.assign((size_t)ny * nz, -1);
         rowLast.assign((size_t)ny * nz, -1);
+        int lo[3] = {nx, ny, nz}, hi[3] = {-1, -1, -1};
         for (int z = 0; z < nz; ++z) for (int y = 0; y < ny; ++y) {
             const uint8_t *row = &state[id(0, y, z)];
             const uint8_t *first = (const uint8_t *)memchr(row, CARVED, nx);
             if (!first) continue;
             int last = nx - 1;
             while (row[last] != CARVED) --last;
-            rowFirst[(size_t)z * ny + y] = (short)(first - row);
-            rowLast[(size_t)z * ny + y] = (short)last;
+            lo[0] = std::min(lo[0], (int)(first - row)); hi[0] = std::max(hi[0], last);
+            lo[1] = std::min(lo[1], y); hi[1] = std::max(hi[1], y);
+            lo[2] = std::min(lo[2], z); hi[2] = std::max(hi[2], z);
+        }
+        nearW.assign((size_t)nx * ny * nz, 0);
+        if (hi[0] >= 0) {
+            // the box round the wounds, COLLAR wider: the carved cells grown by COLLAR, an axis at a time
+            for (int k = 0; k < 3; ++k) { lo[k] = std::max(0, lo[k] - COLLAR); }
+            hi[0] = std::min(nx - 1, hi[0] + COLLAR); hi[1] = std::min(ny - 1, hi[1] + COLLAR); hi[2] = std::min(nz - 1, hi[2] + COLLAR);
+            for (int z = lo[2]; z <= hi[2]; ++z) for (int y = lo[1]; y <= hi[1]; ++y) for (int x = lo[0]; x <= hi[0]; ++x)
+                nearW[id(x, y, z)] = state[id(x, y, z)] == CARVED;
+            std::vector<uint8_t> tmp(nearW.size());
+            const int stride[3] = {1, nx, nx * ny};
+            for (int k = 0; k < 3; ++k) {
+                for (int z = lo[2]; z <= hi[2]; ++z) for (int y = lo[1]; y <= hi[1]; ++y) for (int x = lo[0]; x <= hi[0]; ++x) {
+                    const int c[3] = {x, y, z};
+                    const int i = id(x, y, z);
+                    uint8_t v = 0;
+                    for (int d = -COLLAR; d <= COLLAR && !v; ++d) {
+                        const int q = c[k] + d;
+                        if (q >= lo[k] && q <= hi[k]) v = nearW[i + d * stride[k]];
+                    }
+                    tmp[i] = v;
+                }
+                for (int z = lo[2]; z <= hi[2]; ++z) for (int y = lo[1]; y <= hi[1]; ++y)
+                    memcpy(&nearW[id(lo[0], y, z)], &tmp[id(lo[0], y, z)], hi[0] - lo[0] + 1);
+            }
+            for (int z = lo[2]; z <= hi[2]; ++z) for (int y = lo[1]; y <= hi[1]; ++y) {
+                const uint8_t *row = &nearW[id(0, y, z)];
+                int first = lo[0], last = hi[0];
+                while (first <= last && !row[first]) ++first;
+                if (first > last) continue;
+                while (!row[last]) --last;
+                rowFirst[(size_t)z * ny + y] = (short)first;
+                rowLast[(size_t)z * ny + y] = (short)last;
+            }
         }
     }
 
@@ -342,7 +386,8 @@ Mesh VoxelBody::remesh(bool onlyWounds) const {
             if (fa == fb) continue;
             if (onlyWounds) {                           // only walls facing a wound cavity
                 uint8_t empt = fa ? state[b] : state[a];
-                if (empt != CARVED) continue;
+                // and the body's surface close round one (the collar: the filled side near it)
+                if (empt != CARVED && !(empt == EMPTY && nearW[fa ? a : b])) continue;
             }
             // the 4 blocks sharing this face's edge ring
             int q[4];
@@ -374,6 +419,13 @@ Mesh VoxelBody::remesh(bool onlyWounds) const {
         for (int e = 0; e < 3; ++e) m.nrm[m.idx[t + e]] = m.nrm[m.idx[t + e]] + n;
     }
     for (auto& n : m.nrm) n = norm(n);
+    if (onlyWounds) {
+        // the collar (vertices with no carved cell round them) pushed in under the skin: the
+        // body's voxel surface can be up to half a cell out of it, and it is only to be seen
+        // where the skin is cut away
+        for (size_t i = 0; i < m.pos.size(); ++i)
+            if (!m.wound[i]) m.pos[i] = m.pos[i] - m.nrm[i] * (cell * 0.6f);
+    }
     return m;
 }
 

@@ -42,6 +42,10 @@ typedef struct {
 void        Gore_Shutdown( void );      // frees everything (a new level)
 void        Gore_NewFrame( void );      // once a frame: wounds are worked out again one body a frame
 
+// the bones that go in bodies and heads: models/vr_gore/skeleton.obj's text (NULL: bone rods and a
+// skull shell, as before). Before any model is loaded. Returns how many bones it has.
+int         Gore_SetSkeleton( const char *text, int size );
+
 // a skeletal model: its .mds file, the pose its voxel body is made in, its bones' parents,
 // flags (1: a tag) and names (32 chars each). cell: voxel size in model units.
 int         Gore_LoadModel( const void *mds, int size, const float *restPose, int numBones,
@@ -99,6 +103,22 @@ float       Gore_RestSurface( int body, const float in[3], const float hint[3], 
 // (a rigid head, no anchor): place it by its bone then.
 int         Gore_AnchorPose( int body, const float *pose, const goreAnchor_t *anchor, const float restDir[3],
 							 float at[3], float normal[3], float dir[3] );
+
+// blood running down the body from its wounds, after TTWVR by KUPOkinz (gore/bloodruns.cpp).
+// unit: game units to one of TTWVR's (40 / 70); maxLive: runs bleeding on a body at once;
+// countScale: how many runs a wound starts (1 as TTWVR)
+void        Gore_RunsSettings( float unit, int maxLive, float countScale );
+// a wound at a point of the rest pose (hint: the way out of the skin there): size in TTWVR's
+// measure (2.4 a bullet), kind 0 a bullet, 1 a heavy hit, 2 a stab. The runs it started.
+int         Gore_Bleed( int body, const float *pose, const float restPoint[3], const float restHint[3],
+						float size, int kind, unsigned seed );
+// once a frame, before Gore_Draw: the runs move on (down: the world's down in the model's space)
+// and are made ready to draw with the flesh. Drops that fell off the body: 6 floats each (where,
+// how fast, model space), how many.
+int         Gore_RunsFrame( int body, const float *pose, const float down[3], int timeMs, float *drips, int maxDrips );
+int         Gore_RunsCount( int body, int *live );
+// a point of the pose (model space) in the rest pose, by the bone it's nearest
+int         Gore_PoseToRest( int body, const float *pose, const float in[3], float out[3] );
 
 // the body's holes and flesh to draw it in pose; light: ambient and directed colour (0..255)
 // and the direction it comes from, in the model's space. Valid until the next call for it.

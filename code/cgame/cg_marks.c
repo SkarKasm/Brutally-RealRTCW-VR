@@ -266,6 +266,84 @@ void CG_ImpactMark( qhandle_t markShader, const vec3_t origin, const vec3_t dir,
 
 
 /*
+=================
+CG_ImpactMarkStretch
+
+RealRTCW-VR: a mark drawn out along a direction (a splat of blood that hit the wall at a slant):
+halfLen along along (laid onto the surface), halfWid across it. Otherwise as CG_ImpactMark.
+=================
+*/
+void CG_ImpactMarkStretch( qhandle_t markShader, const vec3_t origin, const vec3_t dir, const vec3_t along,
+						   float halfLen, float halfWid, float red, float green, float blue, float alpha, int duration ) {
+	vec3_t axis[3];
+	vec3_t originalPoints[4];
+	vec3_t projection;
+	byte colors[4];
+	int i, j, numFragments;
+	markFragment_t markFragments[MAX_MARK_FRAGMENTS], *mf;
+	vec5_t markPoints[MAX_MARK_POINTS];
+	float big;
+
+	if ( !cg_markTime.integer || halfLen <= 0 || halfWid <= 0 ) {
+		return;
+	}
+	if ( duration < 0 ) {
+		duration = cg_markTime.integer;
+	}
+	VectorNormalize2( dir, axis[0] );
+	VectorMA( along, -DotProduct( along, axis[0] ), axis[0], axis[1] );
+	if ( VectorNormalize( axis[1] ) < 0.01f ) {
+		PerpendicularVector( axis[1], axis[0] );
+	}
+	CrossProduct( axis[0], axis[1], axis[2] );
+	for ( i = 0 ; i < 3 ; i++ ) {
+		originalPoints[0][i] = origin[i] - halfLen * axis[1][i] - halfWid * axis[2][i];
+		originalPoints[1][i] = origin[i] + halfLen * axis[1][i] - halfWid * axis[2][i];
+		originalPoints[2][i] = origin[i] + halfLen * axis[1][i] + halfWid * axis[2][i];
+		originalPoints[3][i] = origin[i] - halfLen * axis[1][i] + halfWid * axis[2][i];
+	}
+	big = halfLen > halfWid ? halfLen : halfWid;
+	VectorScale( dir, big * 2, projection );
+	numFragments = trap_CM_MarkFragments( 0, (void *)originalPoints, projection, MAX_MARK_POINTS, (float *)&markPoints[0],
+										  MAX_MARK_FRAGMENTS, markFragments );
+	colors[0] = red * 255;
+	colors[1] = green * 255;
+	colors[2] = blue * 255;
+	colors[3] = alpha * 255;
+	for ( i = 0, mf = markFragments ; i < numFragments ; i++, mf++ ) {
+		polyVert_t *v;
+		polyVert_t verts[MAX_VERTS_ON_POLY];
+		markPoly_t *mark;
+		if ( mf->numPoints < 0 ) {
+			mf->numPoints *= -1;
+		}
+		if ( mf->numPoints > MAX_VERTS_ON_POLY ) {
+			mf->numPoints = MAX_VERTS_ON_POLY;
+		}
+		for ( j = 0, v = verts ; j < mf->numPoints ; j++, v++ ) {
+			vec3_t delta;
+			VectorCopy( markPoints[mf->firstPoint + j], v->xyz );
+			VectorSubtract( v->xyz, origin, delta );
+			v->st[0] = 0.5f + DotProduct( delta, axis[1] ) * 0.5f / halfLen;
+			v->st[1] = 0.5f + DotProduct( delta, axis[2] ) * 0.5f / halfWid;
+			*(int *)v->modulate = *(int *)colors;
+		}
+		mark = CG_AllocMark( cg.time + duration );
+		mark->time = cg.time;
+		mark->alphaFade = qfalse;
+		mark->markShader = markShader;
+		mark->poly.numVerts = mf->numPoints;
+		mark->color[0] = red;
+		mark->color[1] = green;
+		mark->color[2] = blue;
+		mark->color[3] = alpha;
+		mark->duration = duration;
+		memcpy( mark->verts, verts, mf->numPoints * sizeof( verts[0] ) );
+	}
+}
+
+
+/*
 ===============
 CG_AddMarks
 ===============

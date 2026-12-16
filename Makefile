@@ -2710,7 +2710,7 @@ Q3CGOBJ_ = \
   $(B)/$(BASEGAME)/cgame/q_math.o \
   $(B)/$(BASEGAME)/cgame/q_shared.o
 
-Q3CGOBJ = $(Q3CGOBJ_) $(B)/$(BASEGAME)/cgame/cg_syscalls.o $(B)/$(BASEGAME)/cgame/hr_physics.o $(B)/$(BASEGAME)/cgame/hr_humanoid.o   $(B)/$(BASEGAME)/cgame/cg_gore.o $(B)/$(BASEGAME)/cgame/gorecore.o
+Q3CGOBJ = $(Q3CGOBJ_) $(B)/$(BASEGAME)/cgame/cg_syscalls.o $(B)/$(BASEGAME)/cgame/hr_physics.o $(B)/$(BASEGAME)/cgame/hr_humanoid.o   $(B)/$(BASEGAME)/cgame/cg_gore.o $(B)/$(BASEGAME)/cgame/gorecore.o $(B)/$(BASEGAME)/cgame/bloodruns.o
 Q3CGVMOBJ = $(Q3CGOBJ_:%.o=%.asm)
 # the voxel gore (cg_gore.cpp) is C++ too, Jolt or not
 CGAME_LINK_CXX=-static-libstdc++ -static-libgcc
@@ -3118,7 +3118,11 @@ $(echo_cmd) "GORE_CXX $<"
 $(Q)$(CXX) -std=c++17 -DCGAMEDLL -DCGAME $(SHLIBCFLAGS) -O2 -fvisibility=hidden -Wall -o $@ -c $<
 endef
 
-$(B)/$(BASEGAME)/cgame/cg_gore.o: $(CGDIR)/cg_gore.cpp $(CGDIR)/cg_gore.h $(CMDIR)/vr_gore.h $(MOUNT_DIR)/gore/gorecore.h
+$(B)/$(BASEGAME)/cgame/cg_gore.o: $(CGDIR)/cg_gore.cpp $(CGDIR)/cg_gore.h $(CMDIR)/vr_gore.h $(MOUNT_DIR)/gore/gorecore.h $(MOUNT_DIR)/gore/bloodruns.h
+	$(DO_GORE_CXX)
+
+# blood running down bodies, after TTWVR by KUPOkinz
+$(B)/$(BASEGAME)/cgame/bloodruns.o: $(MOUNT_DIR)/gore/bloodruns.cpp $(MOUNT_DIR)/gore/bloodruns.h $(MOUNT_DIR)/gore/gorecore.h
 	$(DO_GORE_CXX)
 
 $(B)/$(BASEGAME)/cgame/gorecore.o: $(MOUNT_DIR)/gore/gorecore.cpp $(MOUNT_DIR)/gore/gorecore.h

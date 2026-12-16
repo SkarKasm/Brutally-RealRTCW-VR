@@ -162,10 +162,124 @@ static int vrgPieceNext;
 static qhandle_t vrgFleshShader, vrgInsideShader;
 static qhandle_t vrgBloodShader[VRG_BLOOD_SETS];     // Soldier of Fortune 2's splash, the soak, the run
 static qhandle_t vrgAtlasShader;                    // all of them in one (0: not to be had)
-static vmCvar_t vr_goreCell, vr_goreDebug, vr_bloodAtlas;
+static vmCvar_t vr_goreCell, vr_goreDebug, vr_bloodAtlas, vr_bloodRuns;
+static void VRG_ToWorld( const vec3_t origin, vec3_t axis[3], const vec3_t local, vec3_t out );
+
+/*
+=================
+VRG_Runs
+
+vr_bloodRuns 1 (the default): blood runs down a wounded body the way TTWVR's does (KUPOkinz's
+Dynamic Blood System, code/gore/bloodruns.cpp): each wound starts 3 to 24 thin runs that walk
+the skin itself down the way gravity pulls now, fanning out a little and wandering, fat at the
+wound and thin at the tip, soaking in darker as they age, and dripping off where they end up
+hanging under him. They take the place of the single Overgrowth trail (the soak round the hole
+stays). 0: the old trail.
+=================
+*/
+static qboolean VRG_Runs( void ) {
+	static int lastQuality = -1;
+	int q;
+
+	trap_Cvar_Update( &vr_bloodRuns );
+	if ( !vr_bloodRuns.integer || !cg_blood.integer ) {
+		return qfalse;
+	}
+	q = CG_VR_GoreQuality();
+	if ( q != lastQuality ) {
+		// vr_goreLite: fewer runs to a wound, and fewer at once on one body
+		lastQuality = q;
+		Gore_RunsSettings( 40.0f / 70.0f, q >= 2 ? 24 : ( q == 1 ? 16 : 8 ), q >= 2 ? 1.0f : ( q == 1 ? 0.6f : 0.35f ) );
+	}
+	return qtrue;
+}
+
+// how big a wound is in TTWVR's measure (2.4 a normal bullet's), and whether it's a heavy one
+// (a big round, a head shot): the hole's radius (metres) against a 20 damage round's
+static float VRG_RunSize( float radius, qboolean exit ) {
+	return 2.4f * radius / ( exit ? 0.0198f : 0.011f ) * ( exit ? 1.15f : 1.0f );
+}
+
+static void VRG_Bleed( int body, const float *pose, const goreShot_t *r, float rIn, float rOut, qboolean heavy, qboolean stab ) {
+	vec3_t out;
+	int kind = stab ? 2 : ( heavy ? 1 : 0 );
+
+	if ( !body || !VRG_Runs() ) {
+		return;
+	}
+	VectorScale( r->restDir, -1, out );
+	Gore_Bleed( body, pose, r->restEntry, out, stab ? 2.4f : VRG_RunSize( rIn, qfalse ), kind, (unsigned)cg.time * 7919u + rand() );
+	if ( r->exited && !stab ) {
+		Gore_Bleed( body, pose, r->restExit, r->restDir, VRG_RunSize( rOut, qtrue ), kind, (unsigned)cg.time * 104729u + rand() );
+	}
+}
+
+// once a frame for a body or a head: its runs move on, and what drips off them falls
+static void VRG_RunsFrame( int entityNum, int body, const float *pose, const vec3_t origin, vec3_t axis[3] ) {
+	float drips[8 * 6];
+	vec3_t down, w, v;
+	int k, j, n;
+
+	if ( !body || !VRG_Runs() ) {
+		return;
+	}
+	for ( k = 0; k < 3; k++ ) {
+		down[k] = -axis[k][2];      // the world's down in the model's space
+	}
+	if ( VectorNormalize( down ) < 0.01f ) {
+		return;
+	}
+	n = Gore_RunsFrame( body, pose, down, cg.time, drips, 8 );
+	for ( j = 0; j < n; j++ ) {
+		VRG_ToWorld( origin, axis, drips + j * 6, w );
+		VectorClear( v );
+		for ( k = 0; k < 3; k++ ) {
+			VectorMA( v, drips[j * 6 + 3 + k], axis[k], v );
+		}
+		CG_VRB_Drip( w, v, entityNum );
+	}
+}
 
 static qboolean VRG_On( void ) {
 	return CG_VRX_Gore( VRX_VOXEL );
+}
+
+/*
+=================
+VRG_LoadSkeleton
+
+The bones inside bodies and heads (models/vr_gore/skeleton.obj, z_vr_skeleton.pk3): a whole
+skeleton, bone by bone. vr_goreSkeleton 0, or no file: the old bone rods and skull shell.
+=================
+*/
+static void VRG_LoadSkeleton( void ) {
+	static vmCvar_t vr_goreSkeleton;
+	fileHandle_t f;
+	char *buf;
+	int len, n = 0;
+
+	trap_Cvar_Register( &vr_goreSkeleton, "vr_goreSkeleton", "1", CVAR_ARCHIVE | CVAR_LATCH );
+	Gore_SetSkeleton( NULL, 0 );
+	if ( !vr_goreSkeleton.integer ) {
+		return;
+	}
+	len = trap_FS_FOpenFile( "models/vr_gore/skeleton.obj", &f, FS_READ );
+	if ( len <= 0 || !f ) {
+		if ( f ) {
+			trap_FS_FCloseFile( f );
+		}
+		return;
+	}
+	buf = malloc( len );
+	if ( buf ) {
+		trap_FS_Read( buf, len, f );
+		n = Gore_SetSkeleton( buf, len );
+		free( buf );
+	}
+	trap_FS_FCloseFile( f );
+	if ( vr_goreDebug.integer ) {
+		CG_Printf( "vr gore: skeleton: %d bones\n", n );
+	}
 }
 
 /*
@@ -181,6 +295,8 @@ void CG_VRGore_Init( void ) {
 	memset( vrgPieces, 0, sizeof( vrgPieces ) );
 	trap_Cvar_Register( &vr_goreCell, "vr_goreVoxel", "0.4", CVAR_LATCH );   // voxel size, units (1 cm)
 	trap_Cvar_Register( &vr_goreDebug, "vr_goreDebug", "0", 0 );
+	trap_Cvar_Register( &vr_bloodRuns, "vr_bloodRuns", "1", CVAR_ARCHIVE );
+	VRG_LoadSkeleton();
 	vrgFleshShader = trap_R_RegisterShader( "vr_goreflesh" );
 	vrgInsideShader = trap_R_RegisterShader( "vr_goreinside" );
 	vrgBloodShader[0] = trap_R_RegisterShader( "vr_bodywound" );
@@ -627,6 +743,7 @@ static qboolean VRG_HeadShot( vrgEnt_t *e, const vec3_t point, const vec3_t dir,
 				   r.exited ? "out the other side" : "stayed in" );
 	}
 	VRG_AddSplat( e->headSplats, &e->numHeadSplats, &e->nextHeadSplat, &r, rIn, rOut );
+	VRG_Bleed( e->head, vrgIdentity, &r, rIn, rOut, qtrue, qfalse );     // (a head wound bleeds heavily)
 	if ( r.exited && cg_blood.integer ) {
 		vec3_t out;
 		VRG_ToWorld( e->headOrigin, e->headAxis, r.exit, out );
@@ -712,6 +829,7 @@ static qboolean VRG_Shot( int entityNum, const vec3_t point, const vec3_t dir, i
 				   r.cells, r.boneCells, r.length, r.exited ? "out the back" : "stayed in" );
 	}
 	VRG_AddSplat( e->splats, &e->numSplats, &e->nextSplat, &r, rIn, rOut );
+	VRG_Bleed( e->body, e->pose, &r, rIn, rOut, rIn >= 0.0135f, qfalse );   // (a heavy round: 45 damage and up)
 	// an exit wound sprays out of the back
 	if ( r.exited && cg_blood.integer ) {
 		vec3_t out;
@@ -720,6 +838,44 @@ static qboolean VRG_Shot( int entityNum, const vec3_t point, const vec3_t dir, i
 	}
 	VRG_Sever( e, dir );        // alive or dead: what's shot clean off comes off
 	return qtrue;
+}
+
+/*
+=================
+CG_VRGore_DropLanded
+
+vr_bloodRuns: a drop of blood that flew into someone (cg_vrblood.c) leaves its mark on him
+(cg_vrextras.c), and a big one runs on from there a little way, down his skin as he is now,
+the way TTWVR's does. point and normal: the world's.
+=================
+*/
+void CG_VRGore_DropLanded( int entityNum, const vec3_t point, const vec3_t normal, float amount ) {
+	vrgEnt_t *e;
+	vec3_t p, tip, n, rp, rtip, hint;
+
+	if ( amount < 0.2f || !VRG_On() || !VRG_Runs() || entityNum < 0 || entityNum >= MAX_GENTITIES ||
+		 ( cg.snap && entityNum == cg.snap->ps.clientNum ) ) {
+		return;
+	}
+	e = VRG_Ent( entityNum );
+	if ( !e || !e->numBones || cg.time - e->lastSeen > 500 || !VRG_Pose( e ) ) {
+		return;
+	}
+	if ( !e->body ) {
+		int model;
+		if ( Gore_BodiesInUse() >= 16 || ( model = VRG_Model( e->hModel, NULL ) ) <= 0 || !( e->body = Gore_NewBody( model ) ) ) {
+			return;     // (no room for one more: the mark alone)
+		}
+	}
+	VRG_ToModel( e, point, p, qfalse );
+	VectorNormalize2( normal, n );
+	VRG_ToModel( e, n, n, qtrue );
+	VectorAdd( p, n, tip );
+	if ( !Gore_PoseToRest( e->body, e->pose, p, rp ) || !Gore_PoseToRest( e->body, e->pose, tip, rtip ) ) {
+		return;
+	}
+	VectorSubtract( rtip, rp, hint );
+	Gore_Bleed( e->body, e->pose, rp, hint, 2.4f * sqrt( amount ), 3, (unsigned)cg.time * 31u + rand() );
 }
 
 /*
@@ -776,6 +932,7 @@ qboolean CG_VRGore_Knife( int entityNum, const vec3_t point, const vec3_t dir, q
 				   through ? ", through" : "" );
 	}
 	VRG_AddSplat( e->splats, &e->numSplats, &e->nextSplat, &r, 0.008f, 0.008f );
+	VRG_Bleed( e->body, e->pose, &r, 0.008f, 0.008f, qfalse, qtrue );
 	if ( cg_blood.integer ) {
 		VRG_ToWorld( e->origin, e->axis, r.entry, out );
 		VectorNegate( dir, back );
@@ -1281,7 +1438,7 @@ static void VRG_AddBodyBlood( vrgEnt_t *e, const refEntity_t *body, int trailerE
 		// all of it in one draw: the wounds' own, then what landed on him
 		float *b = e->splatDraw[0], *marks = b + trailerEnd + 2;
 
-		count = VRG_AllBlood( e, e->splats, e->numSplats, e->nextSplat, qfalse, far <= 700.0f, marks, VRX_DECAL_MAX - numStains );
+		count = VRG_AllBlood( e, e->splats, e->numSplats, e->nextSplat, qfalse, far <= 700.0f && !VRG_Runs(), marks, VRX_DECAL_MAX - numStains );
 		memcpy( marks + count * 12, e->stains, sizeof( float ) * 12 * numStains );
 		count += numStains;
 		if ( !count ) {
@@ -1301,7 +1458,7 @@ static void VRG_AddBodyBlood( vrgEnt_t *e, const refEntity_t *body, int trailerE
 	}
 	for ( set = 0; set < VRG_BLOOD_SETS; set++ ) {
 		float *b = e->splatDraw[set];
-		if ( !vrgBloodShader[set] || ( set >= 2 && far > 700.0f ) ) {
+		if ( !vrgBloodShader[set] || ( set >= 2 && ( far > 700.0f || VRG_Runs() ) ) ) {
 			continue;
 		}
 		memcpy( b, e->draw, sizeof( float ) * trailerEnd );     // the pose, a cut, the holes
@@ -1516,6 +1673,7 @@ static void VRG_DrawBody( vrgEnt_t *e, refEntity_t *body ) {
 	{
 		static const float white[3] = { 255, 255, 255 }, none[3] = { 0, 0, 0 }, up[3] = { 0, 0, 1 };
 		double t0 = CG_VRPerf_Now();
+		VRG_RunsFrame( e->entityNum, e->body, e->pose, body->origin, (vec3_t *)body->axis );
 		d = Gore_Draw( e->body, e->pose, white, none, up );
 		CG_VRPerf_Add( VRP_GOREDRAW, CG_VRPerf_Now() - t0 );
 	}
@@ -1604,6 +1762,7 @@ static void VRG_DrawHead( vrgEnt_t *e, refEntity_t *head ) {
 	{
 		static const float white[3] = { 255, 255, 255 }, none[3] = { 0, 0, 0 }, up[3] = { 0, 0, 1 };
 		double t0 = CG_VRPerf_Now();
+		VRG_RunsFrame( e->entityNum, e->head, vrgIdentity, head->origin, (vec3_t *)head->axis );
 		d = Gore_Draw( e->head, vrgIdentity, white, none, up );
 		CG_VRPerf_Add( VRP_GOREDRAW, CG_VRPerf_Now() - t0 );
 	}
@@ -1637,7 +1796,7 @@ static void VRG_DrawHead( vrgEnt_t *e, refEntity_t *head ) {
 		if ( atlas ) {      // in one draw
 			float *b = e->headSplatDraw[0];
 			refEntity_t ov;
-			count = VRG_AllBlood( e, e->headSplats, e->numHeadSplats, e->nextHeadSplat, qtrue, qtrue, b + 4, VRG_HEAD_MARKS );
+			count = VRG_AllBlood( e, e->headSplats, e->numHeadSplats, e->nextHeadSplat, qtrue, !VRG_Runs(), b + 4, VRG_HEAD_MARKS );
 			if ( count ) {
 				b[0] = e->headDraw[0];
 				b[1] = e->headDraw[1];
@@ -1655,7 +1814,7 @@ static void VRG_DrawHead( vrgEnt_t *e, refEntity_t *head ) {
 		for ( set = 0; set < VRG_BLOOD_SETS; set++ ) {
 			float *b = e->headSplatDraw[set];
 			refEntity_t ov;
-			if ( !vrgBloodShader[set] ) {
+			if ( !vrgBloodShader[set] || ( set >= 2 && VRG_Runs() ) ) {
 				continue;
 			}
 			b[0] = e->headDraw[0];
