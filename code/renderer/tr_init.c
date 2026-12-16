@@ -979,6 +979,25 @@ const void *RB_TakeVideoFrameCmd( const void *data )
 ** GL_SetDefaultState
 */
 void GL_SetDefaultState( void ) {
+#ifdef USE_GL4ES
+	// gl4es keeps its GL context when the renderer restarts (menu -> map), so the state
+	// cache would still describe the old textures and state, and GL state that the rest
+	// of this function doesn't touch would carry over from whatever drew last. Start both
+	// from scratch, as a new context would on a monitor.
+	Com_Memset( &glState, 0, sizeof( glState ) );
+	glState.faceCulling = -1;
+	glState.texEnv[0] = glState.texEnv[1] = -1;
+	qglDepthRange( 0.0, 1.0 );
+	qglColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+	qglFrontFace( GL_CCW );
+	qglBlendFunc( GL_ONE, GL_ZERO );
+	qglDisable( GL_ALPHA_TEST );
+	qglDisable( GL_POLYGON_OFFSET_FILL );
+	qglDisable( GL_STENCIL_TEST );
+	qglDisableClientState( GL_COLOR_ARRAY );
+	qglDisableClientState( GL_TEXTURE_COORD_ARRAY );
+	qglDisableClientState( GL_NORMAL_ARRAY );
+#endif
 	qglClearDepth( 1.0f );
 
 	qglCullFace( GL_FRONT );

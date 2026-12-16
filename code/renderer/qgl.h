@@ -197,6 +197,8 @@ extern void (APIENTRYP qglPNTrianglesfATI)(GLenum pname, GLfloat param);
 	GLE(void, Hint, GLenum target, GLenum mode) /*Added*/ \
 	GLE(GLboolean, IsEnabled, GLenum cap) /*Added*/ \
 	GLE(void, PixelStorei, GLenum pname, GLint param) /*Added*/ \
+	GLE(void, FrontFace, GLenum mode) /*Added*/ \
+	GLE(void, GetFloatv, GLenum pname, GLfloat *params) /*Added*/ \
 
 // OpenGL 1.0/1.1 and OpenGL ES 1.x but not OpenGL 3.2 core profile
 #define QGL_1_1_FIXED_FUNCTION_PROCS \

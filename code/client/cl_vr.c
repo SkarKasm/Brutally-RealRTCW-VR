@@ -967,6 +967,21 @@ static void VR_ReadInput( void ) {
 		hand->gripValid = VR_LocatePose( xr.gripSpace[h], xr.playSpace, &hand->grip );
 		hand->aimValid = VR_LocatePose( xr.aimSpace[h], xr.playSpace, &hand->aim );
 	}
+
+	// headset test builds: the raw controller poses and the angles made from them
+	if ( Cvar_VariableIntegerValue( "r_vrDiag" ) ) {
+		static int last;
+		if ( cls.realtime - last >= 3000 || cls.realtime < last ) {
+			last = cls.realtime;
+			for ( h = 0; h < 2; h++ ) {
+				const XrQuaternionf *q = &xr.hands[h].grip.orientation;
+				vec3_t a;
+				VR_XrQuatToAngles( q, a );
+				Com_Printf( "VRDIAG hand %d valid %d grip q %.3f %.3f %.3f %.3f -> angles %.1f %.1f %.1f | aim valid %d\n",
+					h, xr.hands[h].gripValid, q->x, q->y, q->z, q->w, a[0], a[1], a[2], xr.hands[h].aimValid );
+			}
+		}
+	}
 }
 
 static qboolean VR_Pressed( int hand, vrButton_t b ) {
@@ -1407,6 +1422,11 @@ void CL_VR_Init( void ) {
 	vr_menuWidth = Cvar_Get( "vr_menuWidth", "2.4", CVAR_ARCHIVE );
 	vr_hudDistance = Cvar_Get( "vr_hudDistance", "1.3", CVAR_ARCHIVE );
 	vr_debugView = Cvar_Get( "vr_debugView", "0", 0 );
+#ifdef __ANDROID__
+	Cvar_Get( "r_vrDiag", "1", 0 );     // headset test builds log their state (renderer, hands)
+#else
+	Cvar_Get( "r_vrDiag", "0", 0 );
+#endif
 	vr_hudWidth = Cvar_Get( "vr_hudWidth", "1.5", CVAR_ARCHIVE );
 	vr_hudHeight = Cvar_Get( "vr_hudHeight", "-0.05", CVAR_ARCHIVE );
 	vr_mirror = Cvar_Get( "vr_mirror", "1", CVAR_ARCHIVE );

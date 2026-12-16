@@ -166,6 +166,60 @@ void GL_Cull( int cullType ) {
 	}
 }
 
+#ifdef USE_GL4ES
+/*
+** RB_VR_LogGLState
+
+Headset test builds: every few seconds (r_vrDiag 1), the GL state a world view starts
+with, to compare with what the renderer believes.
+*/
+static void RB_VR_LogGLState( void ) {
+	static int last;
+	int now;
+	GLint cullMode = 0, frontFace = 0, depthFunc = 0, depthBits = 0, stencilBits = 0, fbo = 0;
+	GLint src = 0, dst = 0, vp[4] = { 0 };
+	GLboolean depthMask = 0, colorMask[4] = { 0 };
+	GLfloat depthRange[2] = { 0 };
+
+	if ( backEnd.refdef.rdflags & RDF_NOWORLDMODEL ) {
+		return;
+	}
+	if ( !ri.Cvar_VariableIntegerValue( "r_vrDiag" ) ) {
+		return;
+	}
+	now = ri.Milliseconds();
+	if ( now - last < 3000 && now >= last ) {
+		return;
+	}
+	last = now;
+
+	qglGetIntegerv( GL_CULL_FACE_MODE, &cullMode );
+	qglGetIntegerv( GL_FRONT_FACE, &frontFace );
+	qglGetIntegerv( GL_DEPTH_FUNC, &depthFunc );
+	qglGetIntegerv( GL_DEPTH_BITS, &depthBits );
+	qglGetIntegerv( GL_STENCIL_BITS, &stencilBits );
+	qglGetIntegerv( GL_FRAMEBUFFER_BINDING, &fbo );
+	qglGetIntegerv( GL_BLEND_SRC, &src );
+	qglGetIntegerv( GL_BLEND_DST, &dst );
+	qglGetIntegerv( GL_VIEWPORT, vp );
+	qglGetBooleanv( GL_DEPTH_WRITEMASK, &depthMask );
+	qglGetBooleanv( GL_COLOR_WRITEMASK, colorMask );
+	qglGetFloatv( GL_DEPTH_RANGE, depthRange );
+
+	ri.Printf( PRINT_ALL, "VRDIAG gl: cull %d mode 0x%x front 0x%x | depth test %d func 0x%x mask %d bits %d range %.2f %.2f stencil %d | "
+		"blend %d 0x%x 0x%x | alpha %d | colormask %d%d%d%d | fbo %d (main %d) vp %d %d %d %d | eye %d mirror %d proj %.3f %.3f %.3f %.3f | cache 0x%lx cull %d\n",
+		qglIsEnabled( GL_CULL_FACE ), cullMode, frontFace,
+		qglIsEnabled( GL_DEPTH_TEST ), depthFunc, depthMask, depthBits, depthRange[0], depthRange[1], stencilBits,
+		qglIsEnabled( GL_BLEND ), src, dst, qglIsEnabled( GL_ALPHA_TEST ),
+		colorMask[0], colorMask[1], colorMask[2], colorMask[3],
+		fbo, tr.mainFbo ? (int)tr.mainFbo->frameBuffer : -1, vp[0], vp[1], vp[2], vp[3],
+		vrRender.eye, backEnd.viewParms.isMirror,
+		backEnd.viewParms.projectionMatrix[0], backEnd.viewParms.projectionMatrix[5],
+		backEnd.viewParms.projectionMatrix[10], backEnd.viewParms.projectionMatrix[14],
+		glState.glStateBits, glState.faceCulling );
+}
+#endif
+
 /*
 ** GL_TexEnv
 */
@@ -532,10 +586,17 @@ void RB_BeginDrawingView( void ) {
 
 
 	if ( clearBits ) {
+#ifdef USE_GL4ES
+		qglDepthMask( GL_TRUE );    // glClear only clears depth while depth writes are on
+#endif
 		qglClear( clearBits );
 	}
 
 //----(SA)	done
+
+#ifdef USE_GL4ES
+	RB_VR_LogGLState();
+#endif
 
 	if ( ( backEnd.refdef.rdflags & RDF_HYPERSPACE ) ) {
 		RB_Hyperspace();

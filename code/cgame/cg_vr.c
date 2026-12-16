@@ -1274,6 +1274,25 @@ void CG_VR_SetHead( const vec3_t headOrigin, float yawOffset, vec3_t viewAngles 
 
 	VectorCopy( cgVR->weaponAngles, cgvr.weaponAngles );
 	cgvr.weaponAngles[YAW] += yawOffset;
+
+	// headset test builds: what the hands and gun are drawn from
+	{
+		static int last;
+		if ( cg.time - last >= 3000 || cg.time < last ) {
+			char buf[16];
+			last = cg.time;
+			trap_Cvar_VariableStringBuffer( "r_vrDiag", buf, sizeof( buf ) );
+			if ( atoi( buf ) ) {
+				for ( h = 0; h < 2; h++ ) {
+					CG_Printf( "VRDIAG cg hand %d valid %d model %d onGun %d angles %.1f %.1f %.1f\n", h,
+						cgVR->handValid[h], cgvr.handModel[h], CG_VR_HandOnGun( h ),
+						cgvr.handAngles[h][0], cgvr.handAngles[h][1], cgvr.handAngles[h][2] );
+				}
+				CG_Printf( "VRDIAG cg weapon %d angles %.1f %.1f %.1f gunHands %d\n", cg.predictedPlayerState.weapon,
+					cgvr.weaponAngles[0], cgvr.weaponAngles[1], cgvr.weaponAngles[2], CG_VR_GunHands() );
+			}
+		}
+	}
 }
 
 /*

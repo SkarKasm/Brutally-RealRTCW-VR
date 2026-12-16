@@ -63,9 +63,23 @@ void RE_VR_BeginPass( unsigned int targetFramebuffer, const float *clearColor ) 
 	vrRender.targetFbo = targetFramebuffer;
 	vrRender.passActive = qtrue;
 
-	if ( !clearColor || !fboEnabled ) {
+	if ( !fboEnabled ) {
 		return;
 	}
+#ifdef USE_GL4ES
+	// on the headset every pass starts from a cleared image and depth buffer, so nothing
+	// from the previous eye or frame can show through gaps or fail the depth test
+	{
+		static const float black[4] = { 0, 0, 0, 1 };
+		if ( !clearColor ) {
+			clearColor = black;
+		}
+	}
+#else
+	if ( !clearColor ) {
+		return;
+	}
+#endif
 
 	// the 2D passes have no world view to overwrite the previous eye's image, and need
 	// transparent pixels around the HUD, so start them from a known colour

@@ -233,6 +233,18 @@ void FBO_PostProcess( void )
 	GL_Bind( (image_t *)tr.mainFbo->colorImage );
 
 #ifdef USE_GL4ES
+	// the composite must replace the eye image outright, whatever the cache believes:
+	// blending it over an older swapchain image would show earlier frames through it
+	qglDisable( GL_BLEND );
+	qglDisable( GL_ALPHA_TEST );
+	qglDisable( GL_CULL_FACE );
+	qglDisable( GL_DEPTH_TEST );
+	qglColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+	glState.glStateBits = ( glState.glStateBits & ~( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS | GLS_ATEST_BITS ) ) | GLS_DEPTHTEST_DISABLE;
+	glState.faceCulling = -1;
+#endif
+
+#ifdef USE_GL4ES
 	if ( useProgram )
 #endif
 	{

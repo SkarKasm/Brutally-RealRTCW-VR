@@ -494,6 +494,8 @@ static void DrawSkySideInner( struct image_s *image, const int mins[2], const in
 	}
 
 	qglDisable( GL_BLEND );
+	// blending was set here behind GL_State's back: tell its cache that it's off now
+	glState.glStateBits &= ~( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS );
 
 #ifdef USE_OPENGLES
 	if (glcol)
