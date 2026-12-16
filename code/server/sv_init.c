@@ -606,6 +606,8 @@ void SV_SetExpectedHunkUsage( char *mapname ) {
 	char *buftrav;
 	char *token;
 	int len;
+	double otherTotal = 0;
+	int otherCount = 0;
 
 	len = FS_FOpenFileByMode( memlistfile, &handle, FS_READ );
 	if ( len >= 0 ) { // the file exists, so read it in, strip out the current entry for this map, and save it out, so we can append the new value
@@ -619,7 +621,16 @@ void SV_SetExpectedHunkUsage( char *mapname ) {
 		// now parse the file, filtering out the current map
 		buftrav = buf;
 		while ( ( token = COM_Parse( &buftrav ) ) && token[0] ) {
-			if ( !Q_strcasecmp( token, mapname ) ) {
+			if ( Q_strcasecmp( token, mapname ) ) {
+				// RealRTCW-VR: another map's usage, for an estimate if this one has none yet
+				token = COM_Parse( &buftrav );
+				if ( token && atof( token ) > 0 ) {
+					otherTotal += atof( token );
+					otherCount++;
+				}
+				continue;
+			}
+			{
 				// found a match
 				token = COM_Parse( &buftrav );  // read the size
 				if ( token && token[0] ) {
@@ -633,8 +644,14 @@ void SV_SetExpectedHunkUsage( char *mapname ) {
 
 		Z_Free( buf );
 	}
-	// just set it to a negative number,so the cgame knows not to draw the percent bar
-	Cvar_Set( "com_expectedhunkusage", "-1" );
+	// RealRTCW-VR: a map loaded for the first time had no loading bar at all. Maps use
+	// much the same memory, so show the bar against the others' average (or a typical
+	// map's), slightly high so it doesn't sit at the end early.
+	if ( otherCount > 0 ) {
+		Cvar_Set( "com_expectedhunkusage", va( "%d", (int)( otherTotal / otherCount * 1.03 ) ) );
+	} else {
+		Cvar_Set( "com_expectedhunkusage", "400000000" );
+	}
 }
 
 /*

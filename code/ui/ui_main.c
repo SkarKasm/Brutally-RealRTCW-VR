@@ -1668,6 +1668,9 @@ UI_DrawMapLevelshot
 	Draws the levelshot for the current map.
 ==============
 */
+static int VR_RenderWidth( void );
+void UI_FilledBar( float x, float y, float w, float h, float *startColor, float *endColor, const float *bgColor, float frac, int flags );
+
 static void UI_DrawMapLevelshot( rectDef_t *rect ) {
 	char levelname[64];
 	qhandle_t levelshot = 0;
@@ -1696,7 +1699,41 @@ static void UI_DrawMapLevelshot( rectDef_t *rect ) {
 		}
 	}
 
-	UI_DrawHandlePic( rect->x, rect->y, rect->w, rect->h, levelshot );
+	{
+		float x = rect->x, y = rect->y, w = rect->w, h = rect->h;
+
+		// RealRTCW-VR: the loading screen's level shot is laid out wider than the screen
+		// (-107 to 747) so it fills a widescreen monitor. The headset's panel is 640 x 480
+		// with no room either side, so it came out cropped and zoomed: fit it whole there.
+		if ( VR_RenderWidth() && !ui_fixedAspect.integer && w > 640.0f ) {
+			vec4_t black = { 0, 0, 0, 1 };
+			float s = 640.0f / w;
+			DC->fillRect( 0, 0, 640, 480, black );
+			w = 640.0f;
+			h *= s;
+			x = 0.0f;
+			y = rect->y + ( rect->h - h ) * 0.5f;
+		}
+		UI_DrawHandlePic( x, y, w, h, levelshot );
+	}
+
+	// RealRTCW-VR: the loading screen had no progress bar; the same one as the menus' load
+	// status bar, under the level shot
+	{
+		char hunkBuf[MAX_QPATH];
+		int expectedHunk;
+
+		trap_Cvar_VariableStringBuffer( "com_expectedhunkusage", hunkBuf, sizeof( hunkBuf ) );
+		expectedHunk = atoi( hunkBuf );
+		if ( expectedHunk > 0 && ui_hunkUsed.integer > 0 ) {
+			vec4_t barColor = { 0.75f, 0.68f, 0.45f, 0.9f };
+			float percentDone = (float)ui_hunkUsed.integer / (float)expectedHunk;
+			if ( percentDone > 0.97f ) {
+				percentDone = 0.97f;
+			}
+			UI_FilledBar( 170, 452, 300, 8, barColor, NULL, NULL, percentDone, 16 );
+		}
+	}
 }
 
 /*
