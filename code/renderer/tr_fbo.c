@@ -119,6 +119,16 @@ GL_DEPTH_STENCIL) additionally binds it as the stencil target, since
 r_shadows/r_measureOverdraw need a working stencil buffer under \r_fbo 1 too.
 ==============
 */
+#ifdef USE_GL4ES
+// gl4es keeps its GL context across renderer restarts, and a depth renderbuffer deleted
+// and made again there came back with no depth at all on the headset (the second map
+// after the menu drew everything in submission order: see-through walls). So the main
+// FBO's framebuffer and depth buffer are made once and kept for the context's life.
+static GLuint keptMainFbo, keptMainDepth;
+static int keptMainWidth, keptMainHeight;
+static qboolean reuseDepthStorage;
+#endif
+
 void FBO_CreateDepthBuffer( FBO_t *fbo, GLenum format )
 {
 	if ( !fbo->depthBuffer ) {
@@ -126,6 +136,9 @@ void FBO_CreateDepthBuffer( FBO_t *fbo, GLenum format )
 	}
 
 	qglBindRenderbuffer( GL_RENDERBUFFER, fbo->depthBuffer );
+#ifdef USE_GL4ES
+	if ( !reuseDepthStorage )
+#endif
 	qglRenderbufferStorage( GL_RENDERBUFFER, format, fbo->width, fbo->height );
 
 	qglBindFramebuffer( GL_FRAMEBUFFER, fbo->frameBuffer );
@@ -238,6 +251,16 @@ static void FBO_Delete( FBO_t *fbo )
 		qglDeleteTextures( 1, &( (image_t *)fbo->colorImage )->texnum );
 		fbo->colorImage = NULL;
 	}
+#ifdef USE_GL4ES
+	if ( fbo == tr.mainFbo && fbo->frameBuffer && fbo->depthBuffer ) {
+		keptMainFbo = fbo->frameBuffer;
+		keptMainDepth = fbo->depthBuffer;
+		keptMainWidth = fbo->width;
+		keptMainHeight = fbo->height;
+		fbo->frameBuffer = fbo->depthBuffer = 0;
+		return;
+	}
+#endif
 	if ( fbo->depthBuffer ) {
 		qglDeleteRenderbuffers( 1, &fbo->depthBuffer );
 		fbo->depthBuffer = 0;
@@ -279,8 +302,41 @@ void FBO_Init( void )
 	colorImage = FBO_CreateColorImage( "_main", width, height, GL_RGBA8 );
 
 	tr.mainFbo = FBO_Create( "_main", width, height );
+#ifdef USE_GL4ES
+	reuseDepthStorage = qfalse;
+	if ( keptMainFbo ) {
+		if ( keptMainWidth == width && keptMainHeight == height ) {
+			qglDeleteFramebuffers( 1, &tr.mainFbo->frameBuffer );
+			tr.mainFbo->frameBuffer = keptMainFbo;
+			tr.mainFbo->depthBuffer = keptMainDepth;
+			reuseDepthStorage = qtrue;
+		} else {
+			qglDeleteRenderbuffers( 1, &keptMainDepth );
+			qglDeleteFramebuffers( 1, &keptMainFbo );
+		}
+		keptMainFbo = keptMainDepth = 0;
+	}
+#endif
 	FBO_AttachImage( tr.mainFbo, colorImage, GL_COLOR_ATTACHMENT0 );
 	FBO_CreateDepthBuffer( tr.mainFbo, GL_DEPTH24_STENCIL8 );
+#ifdef USE_GL4ES
+	reuseDepthStorage = qfalse;
+	{
+		// and if the depth buffer still reads as missing, a brand new one (never a deleted
+		// and remade id)
+		GLint depthBits = 0;
+		qglBindFramebuffer( GL_FRAMEBUFFER, tr.mainFbo->frameBuffer );
+		qglGetIntegerv( GL_DEPTH_BITS, &depthBits );
+		if ( depthBits <= 0 ) {
+			ri.Printf( PRINT_WARNING, "main FBO has no depth bits, making a new depth buffer\n" );
+			tr.mainFbo->depthBuffer = 0;
+			FBO_CreateDepthBuffer( tr.mainFbo, GL_DEPTH24_STENCIL8 );
+			qglGetIntegerv( GL_DEPTH_BITS, &depthBits );
+		}
+		ri.Printf( PRINT_ALL, "main FBO %d depth buffer %d: %d depth bits\n",
+			(int)tr.mainFbo->frameBuffer, (int)tr.mainFbo->depthBuffer, depthBits );
+	}
+#endif
 
 	if ( !R_CheckFBO( tr.mainFbo ) ) {
 		ri.Printf( PRINT_WARNING, "WARNING: main FBO incomplete, disabling \\r_fbo\n" );
