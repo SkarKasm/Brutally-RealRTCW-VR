@@ -253,7 +253,26 @@ public class LauncherActivity extends Activity implements LauncherScene.Host {
 
 	@Override
 	public void play(String[] args) {
-		start(args);
+		// ask every time: seated or standing changes the player's height in the game
+		final int current = scene != null ? scene.stancePick() : 0;   // 0 keep, 1 standing, 2 seated
+		AlertDialog.Builder b = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+			.setTitle("How are you playing?")
+			.setMessage(current == 2 ? "Last time: seated." : current == 1 ? "Last time: standing." : "Seated raises you to a standing height in the game.")
+			.setPositiveButton("Standing", (dlg, w) -> startWithStance(args, 1))
+			.setNegativeButton("Seated", (dlg, w) -> startWithStance(args, 2))
+			.setNeutralButton("Cancel", null);
+		b.show();
+	}
+
+	private void startWithStance(String[] args, int pick) {
+		java.util.ArrayList<String> a = new java.util.ArrayList<>();
+		for (int i = 0; i < args.length; i++) {
+			if (i + 2 < args.length && args[i].equals("+set") && args[i + 1].equalsIgnoreCase("vr_seated")) { i += 2; continue; }
+			a.add(args[i]);
+		}
+		a.add("+set"); a.add("vr_seated"); a.add(pick == 2 ? "1" : "0");
+		if (scene != null) scene.setStancePick(pick);
+		start(a.toArray(new String[0]));
 	}
 
 	@Override

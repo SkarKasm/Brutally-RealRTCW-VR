@@ -553,6 +553,17 @@ final class LauncherScene {
 		default: return "";
 		}
 	}
+	/** The play stance setting, as the stance question before each start answered it. */
+	void setStancePick(int pick) {
+		for (Setting s : settings) {
+			if (s.key.equals("stance") && pick >= 0 && pick < s.values.length) { s.pick = pick; break; }
+		}
+		save();
+	}
+	int stancePick() {
+		for (Setting s : settings) if (s.key.equals("stance")) return s.pick;
+		return 0;
+	}
 	private List<String> baseArgs() {
 		List<String> a = new ArrayList<>();
 		for (Setting s : settings) {

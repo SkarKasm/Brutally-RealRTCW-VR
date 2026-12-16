@@ -1454,11 +1454,7 @@ void CL_VR_Init( void ) {
 	vr_menuWidth = Cvar_Get( "vr_menuWidth", "2.4", CVAR_ARCHIVE );
 	vr_hudDistance = Cvar_Get( "vr_hudDistance", "1.3", CVAR_ARCHIVE );
 	vr_debugView = Cvar_Get( "vr_debugView", "0", 0 );
-#ifdef __ANDROID__
-	Cvar_Get( "r_vrDiag", "1", 0 );     // headset test builds log their state (renderer, hands)
-#else
-	Cvar_Get( "r_vrDiag", "0", 0 );
-#endif
+	Cvar_Get( "r_vrDiag", "0", 0 );     // 1: log renderer state and hand poses every 3 s (console)
 	vr_hudWidth = Cvar_Get( "vr_hudWidth", "1.5", CVAR_ARCHIVE );
 	vr_hudHeight = Cvar_Get( "vr_hudHeight", "-0.05", CVAR_ARCHIVE );
 	vr_mirror = Cvar_Get( "vr_mirror", "1", CVAR_ARCHIVE );

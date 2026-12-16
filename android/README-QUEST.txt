@@ -1,5 +1,5 @@
-Brutally RealRTCW VR for standalone Quest 3 / 3S (test build)
-==============================================================
+Brutally RealRTCW VR for standalone Quest 3 / 3S, version 0.14 (test build)
+===========================================================================
 
 The PC mod running on the headset itself, no PC or cable needed while you play.
 
@@ -20,26 +20,37 @@ What you need
 -------------
 - RealRTCW installed on your PC from Steam (it needs Return to Castle Wolfenstein).
   The game's files can't be shipped with the mod: you copy your own.
-- The Quest in developer mode, and SideQuest (or adb) on the PC to install the APK.
+- The Quest in developer mode (Meta Horizon phone app: Devices > your headset >
+  Headset settings > Developer mode), and Rookie Sideloader, SideQuest or adb on the PC
+  to install the APK.
+- Space on the headset: about 1.6 GB for Main and the original game's paks, plus
+  0.9 GB for the HD packs, 1.5 GB for Cursed Sands, 3.4 GB for TDA, 6.5 GB for ETSP.
 
 
 Install
 -------
-1. Install BrutallyRealRTCW-VR-Quest.apk with SideQuest (drag it onto the SideQuest window)
-   or:  adb install -r BrutallyRealRTCW-VR-Quest.apk
+1. Plug the Quest into the PC (accept the "Allow USB debugging" prompt in the headset),
+   then install BrutallyRealRTCW-VR-Quest.apk: drag it onto Rookie Sideloader or the
+   SideQuest window, or:  adb install -r BrutallyRealRTCW-VR-Quest.apk
+   If Rookie says "Object reference not set to an instance of an object", it has lost the
+   headset: unplug and replug the cable, accept the prompt, and try again (or use adb).
+   Updating: install the new APK over the old one the same way; your game files,
+   settings and saves are kept.
 2. Start "Brutally RealRTCW VR" once from Unknown Sources in the app library. The launcher
    asks for "access to all files" (the red bar at the bottom): click it and allow it.
 3. Plug the Quest into the PC, and copy from your RealRTCW folder
    (Steam\steamapps\common\RealRTCW) to the headset's  BrutallyRealRTCW  folder:
-      Main                      (needed; leave out the four HD packs, see below)
+      Main                      (needed, HD packs included if you have the space)
       EE                        (Cursed Sands, if you want it)
       ET                        (Enemy Territory single player)
       TDA                       (The Dark Army: Uprising)
       any add-on folder         (capuzzo, trondheim, ... see "Add-ons" below)
-   The four HD packs in Main are made for strong PCs and are too big for the headset:
-      z_realrtcw_textures_hd, z_realrtcw_models_hd, z_realrtcw_models_characters_hd,
-      z_realrtcw_sounds_hd
-   Without them Main is about 1.5 GB.
+   The four HD packs in Main (z_realrtcw_textures_hd, z_realrtcw_models_hd,
+   z_realrtcw_models_characters_hd, z_realrtcw_sounds_hd, 0.9 GB together) are optional:
+   leave them out if the headset is short of space. Textures are compressed on the
+   headset (ETC2), so the HD packs fit in its memory.
+   If you made hand edits with the PC hand editor, copy  game\main\z_vr_zhandedits.pk3
+   from your PC's RealRTCW folder into BrutallyRealRTCW/Main as well.
    With adb:  adb push "C:\...\RealRTCW\Main" /sdcard/BrutallyRealRTCW/
    Then also copy the original game's paks into that same BrutallyRealRTCW/Main folder:
    from Steam\steamapps\common\Return to Castle Wolfenstein\Main copy
@@ -47,7 +58,9 @@ Install
    (on the PC RealRTCW finds these by itself through Steam; on the headset it can't).
    If TDA is not in your RealRTCW folder, it is in the Steam Workshop folder:
       Steam\steamapps\workshop\content\1379630\2253494213  (copy it as TDA)
-4. Start the app again and pick what to play. The game starts in VR.
+4. Start the app again and pick what to play. The launcher asks whether you're playing
+   standing or seated (seated raises you to a standing height in the game), then the
+   game starts in VR.
 
 The mod's own VR files are unpacked by the app into BrutallyRealRTCW/game, where your
 settings and saves are kept too (the same as the "game" folder of the PC download).
@@ -80,6 +93,15 @@ your network). Both need this same build. On the same Wi-Fi it
 just works; over the internet the host's router has to forward UDP port 27960.
 
 
+Loading
+-------
+The loading screen shows the mission's level shot and a loading bar. The first time
+each map loads takes a little longer, while its textures are compressed.
+
+
 If something goes wrong
 -----------------------
 The game writes its log to the Android log: adb logcat -s BRRTCW SDL OpenXR
+and to BrutallyRealRTCW/game/main/rtcwconsole.log on the headset.
+Texture compression can be turned off with the extra console command
++set r_vrTexCompress 0
