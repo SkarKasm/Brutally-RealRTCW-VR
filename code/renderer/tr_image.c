@@ -783,6 +783,83 @@ byte * gles_convertLuminanceAlpha(byte * data, int width, int height)
 Upload32
 ===============
 */
+#ifdef USE_GL4ES
+/*
+RealRTCW-VR: ETC2 texture compression on the Quest. Its GPU has no S3TC, so world and
+model textures were kept as plain RGBA, 4 bytes a texel; ETC2 takes 0.5 (RGB) or 1
+(with alpha). Each mip level is encoded with etcpak (code/renderer/etcpak) as it is
+uploaded. r_vrTexCompress 0 turns it off; it is off by itself if the driver refuses
+ETC2. UI and HUD art (no picmip), lightmaps and small textures stay uncompressed.
+*/
+#ifndef GL_COMPRESSED_RGB8_ETC2
+#define GL_COMPRESSED_RGB8_ETC2         0x9274
+#endif
+#ifndef GL_COMPRESSED_RGBA8_ETC2_EAC
+#define GL_COMPRESSED_RGBA8_ETC2_EAC    0x9278
+#endif
+int ETC2_ImageSize( int width, int height, int alpha );
+void ETC2_Encode( const unsigned char *rgba, int width, int height, int alpha, unsigned char *out );
+
+static qboolean vrEtc2Supported;
+cvar_t *r_vrTexCompress;
+
+static void R_VR_ProbeEtc2( void ) {
+	static const byte black[4 * 4 * 4] = { 0 };
+	byte block[8];
+	GLuint tex;
+	int err;
+
+	vrEtc2Supported = qfalse;
+	r_vrTexCompress = ri.Cvar_Get( "r_vrTexCompress", "1", CVAR_ARCHIVE | CVAR_LATCH );
+	if ( !qglCompressedTexImage2D ) {
+		// the fixed function renderer's loader only fetches GL 1.1
+		qglCompressedTexImage2D = (CompressedTexImage2Dproc *)GLimp_GetProcAddress( "glCompressedTexImage2D" );
+	}
+	if ( !r_vrTexCompress->integer || !qglCompressedTexImage2D ) {
+		ri.Printf( PRINT_ALL, "ETC2 texture compression: off (%s)\n", r_vrTexCompress->integer ? "no glCompressedTexImage2D" : "r_vrTexCompress 0" );
+		return;
+	}
+
+	while ( qglGetError() != GL_NO_ERROR ) {
+	}
+	ETC2_Encode( black, 4, 4, 0, block );
+	qglGenTextures( 1, &tex );
+	qglBindTexture( GL_TEXTURE_2D, tex );
+	qglCompressedTexImage2D( GL_TEXTURE_2D, 0, GL_COMPRESSED_RGB8_ETC2, 4, 4, 0, sizeof( block ), block );
+	err = qglGetError();
+	qglBindTexture( GL_TEXTURE_2D, 0 );
+	qglDeleteTextures( 1, &tex );
+	glState.currenttextures[glState.currenttmu] = 0;
+
+	vrEtc2Supported = ( err == GL_NO_ERROR );
+	ri.Printf( PRINT_ALL, "ETC2 texture compression: %s\n", vrEtc2Supported ? "on" : va( "not supported (0x%x)", err ) );
+}
+
+static qboolean R_VR_HasAlpha( const byte *rgba, int count ) {
+	int i;
+	for ( i = 0; i < count; i++ ) {
+		if ( rgba[i * 4 + 3] != 255 ) {
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
+// one mip level: ETC2 if etc, else as before
+static void R_VR_TexLevel( qboolean etc, qboolean alpha, int level, GLenum internalFormat, int w, int h, const byte *rgba ) {
+	if ( etc ) {
+		int size = ETC2_ImageSize( w, h, alpha );
+		byte *out = ri.Hunk_AllocateTempMemory( size );
+		ETC2_Encode( rgba, w, h, alpha, out );
+		qglCompressedTexImage2D( GL_TEXTURE_2D, level, alpha ? GL_COMPRESSED_RGBA8_ETC2_EAC : GL_COMPRESSED_RGB8_ETC2,
+			w, h, 0, size, out );
+		ri.Hunk_FreeTempMemory( out );
+		return;
+	}
+	qglTexImage2D( GL_TEXTURE_2D, level, internalFormat, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba );
+}
+#endif
+
 static void Upload32(   unsigned *data,
                         int width, int height,
                         qboolean mipmap,
@@ -1168,7 +1245,20 @@ static void Upload32(   unsigned *data,
     *pUploadHeight = scaled_height;
     *format = internalFormat;
 
+#ifdef USE_GL4ES
+    {
+    qboolean etc = vrEtc2Supported && r_vrTexCompress->integer && mipmap && picmip && !lightMap && !noCompress
+        && scaled_width >= 16 && scaled_height >= 16;
+    qboolean etcAlpha = etc && R_VR_HasAlpha( (byte *)scaledBuffer, scaled_width * scaled_height );
+
+    if ( etc ) {
+        internalFormat = etcAlpha ? GL_COMPRESSED_RGBA8_ETC2_EAC : GL_COMPRESSED_RGB8_ETC2;
+        *format = internalFormat;
+    }
+    R_VR_TexLevel( etc, etcAlpha, 0, internalFormat, scaled_width, scaled_height, (byte *)scaledBuffer );
+#else
     qglTexImage2D( GL_TEXTURE_2D, 0, internalFormat, scaled_width, scaled_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, scaledBuffer );
+#endif
 
     if ( mipmap ) {
         int miplevel = 0;
@@ -1186,9 +1276,16 @@ static void Upload32(   unsigned *data,
                 R_BlendOverTexture( (byte *)scaledBuffer, scaled_width * scaled_height, mipBlendColors[miplevel] );
             }
 
+#ifdef USE_GL4ES
+            R_VR_TexLevel( etc, etcAlpha, miplevel, internalFormat, scaled_width, scaled_height, (byte *)scaledBuffer );
+#else
             qglTexImage2D( GL_TEXTURE_2D, miplevel, internalFormat, scaled_width, scaled_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, scaledBuffer );
+#endif
         }
     }
+#ifdef USE_GL4ES
+    }
+#endif
 done:
 #endif
 
@@ -1811,6 +1908,10 @@ R_InitImages
 */
 void    R_InitImages( void ) {
 	memset( hashTable, 0, sizeof( hashTable ) );
+
+#ifdef USE_GL4ES
+	R_VR_ProbeEtc2();
+#endif
 
 	// build brightness translation tables
 	R_SetColorMappings();

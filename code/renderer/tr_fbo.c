@@ -123,8 +123,8 @@ r_shadows/r_measureOverdraw need a working stencil buffer under \r_fbo 1 too.
 // gl4es keeps its GL context across renderer restarts, and a depth renderbuffer deleted
 // and made again there came back with no depth at all on the headset (the second map
 // after the menu drew everything in submission order: see-through walls). So the main
-// FBO's framebuffer and depth buffer are made once and kept for the context's life.
-static GLuint keptMainFbo, keptMainDepth;
+// FBO's depth buffer is made once and kept for the context's life.
+static GLuint keptMainDepth;
 static int keptMainWidth, keptMainHeight;
 static qboolean reuseDepthStorage;
 #endif
@@ -252,13 +252,12 @@ static void FBO_Delete( FBO_t *fbo )
 		fbo->colorImage = NULL;
 	}
 #ifdef USE_GL4ES
-	if ( fbo == tr.mainFbo && fbo->frameBuffer && fbo->depthBuffer ) {
-		keptMainFbo = fbo->frameBuffer;
+	if ( fbo == tr.mainFbo && fbo->depthBuffer ) {
+		// keep the depth buffer; the framebuffer itself is made again
 		keptMainDepth = fbo->depthBuffer;
 		keptMainWidth = fbo->width;
 		keptMainHeight = fbo->height;
-		fbo->frameBuffer = fbo->depthBuffer = 0;
-		return;
+		fbo->depthBuffer = 0;
 	}
 #endif
 	if ( fbo->depthBuffer ) {
@@ -304,17 +303,14 @@ void FBO_Init( void )
 	tr.mainFbo = FBO_Create( "_main", width, height );
 #ifdef USE_GL4ES
 	reuseDepthStorage = qfalse;
-	if ( keptMainFbo ) {
+	if ( keptMainDepth ) {
 		if ( keptMainWidth == width && keptMainHeight == height ) {
-			qglDeleteFramebuffers( 1, &tr.mainFbo->frameBuffer );
-			tr.mainFbo->frameBuffer = keptMainFbo;
 			tr.mainFbo->depthBuffer = keptMainDepth;
 			reuseDepthStorage = qtrue;
 		} else {
 			qglDeleteRenderbuffers( 1, &keptMainDepth );
-			qglDeleteFramebuffers( 1, &keptMainFbo );
 		}
-		keptMainFbo = keptMainDepth = 0;
+		keptMainDepth = 0;
 	}
 #endif
 	FBO_AttachImage( tr.mainFbo, colorImage, GL_COLOR_ATTACHMENT0 );

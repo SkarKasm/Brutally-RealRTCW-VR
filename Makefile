@@ -2122,6 +2122,12 @@ endif
   Q3ROBJ += $(B)/renderer/sdl_gamma.o
   Q3ROBJ += $(B)/renderer/sdl_glimp.o
 
+# RealRTCW-VR: the Quest (gl4es) build compresses textures to ETC2 with etcpak
+ifneq ($(findstring USE_GL4ES,$(CFLAGS) $(ANDROID_CFLAGS)),)
+  Q3ROBJ += $(B)/renderer/etcpak/etc2_encode.o $(B)/renderer/etcpak/ProcessRGB.o \
+    $(B)/renderer/etcpak/Tables.o $(B)/renderer/etcpak/Dither.o
+endif
+
 ifneq ($(USE_RENDERER_DLOPEN), 0)
   Q3ROBJ += \
     $(B)/renderer/q_shared.o \
@@ -2958,6 +2964,11 @@ $(B)/renderer/%.o: $(JPDIR)/%.c
 
 $(B)/renderer/%.o: $(RDIR)/%.c
 	$(DO_REF_CC)
+
+$(B)/renderer/etcpak/%.o: $(RDIR)/etcpak/%.cpp
+	@mkdir -p $(dir $@)
+	$(echo_cmd) "REF_CXX $<"
+	$(Q)$(CXX) $(SHLIBCFLAGS) -std=c++17 -O2 -DNDEBUG -fno-exceptions -o $@ -c $<
 
 $(B)/renderer/tr_altivec.o: $(RDIR)/tr_altivec.c
 	$(DO_REF_CC_ALTIVEC)
