@@ -246,6 +246,26 @@ static qboolean VRG_On( void ) {
 
 /*
 =================
+VRG_Skin / VRG_Active
+
+The blood alone (RealBlood, with the voxel gore off, as the Quest build plays it): a body that's
+shot keeps its skin whole, but its wounds bleed runs down it all the same, and the blood that
+flies into it lands on it. Its voxel body is a coarse one (VRG_SKIN_CELL), only to find where a
+shot met the skin (Gore_Probe).
+=================
+*/
+#define VRG_SKIN_CELL   1.0f
+
+static qboolean VRG_Skin( void ) {
+	return !VRG_On() && CG_VRX( VRX_GORE ) && VRG_Runs();
+}
+
+static qboolean VRG_Active( void ) {
+	return VRG_On() || VRG_Skin();
+}
+
+/*
+=================
 VRG_LoadSkeleton
 
 The bones inside bodies and heads (models/vr_gore/skeleton.obj, z_vr_skeleton.pk3): a whole
@@ -384,6 +404,9 @@ static int VRG_Model( qhandle_t hModel, const char *path ) {
 	trap_FS_Read( buf, len, f );
 	trap_FS_FCloseFile( f );
 	cell = vr_goreCell.value < 0.3f ? 0.3f : ( vr_goreCell.value > 2.0f ? 2.0f : vr_goreCell.value );
+	if ( !VRG_On() ) {
+		cell = VRG_SKIN_CELL;       // (the blood alone: only to aim with)
+	}
 	t = trap_Milliseconds();
 	m->gore = Gore_LoadModel( buf, len, rest, n, parents, flags, names, cell );
 	free( buf );
@@ -761,6 +784,7 @@ voxel gore took it (so the old wound decals don't).
 =================
 */
 static qboolean VRG_Shot( int entityNum, const vec3_t point, const vec3_t dir, int weapon );
+static qboolean VRG_SkinShot( vrgEnt_t *e, const vec3_t point, const vec3_t dir, int weapon );
 
 qboolean CG_VRGore_Shot( int entityNum, const vec3_t point, const vec3_t dir, int weapon ) {
 	double t0 = CG_VRPerf_Now();
@@ -775,12 +799,15 @@ static qboolean VRG_Shot( int entityNum, const vec3_t point, const vec3_t dir, i
 	goreShot_t r;
 	float energy, rIn, rOut;
 
-	if ( !VRG_On() || entityNum < 0 || entityNum >= MAX_GENTITIES || ( cg.snap && entityNum == cg.snap->ps.clientNum ) ) {
+	if ( !VRG_Active() || entityNum < 0 || entityNum >= MAX_GENTITIES || ( cg.snap && entityNum == cg.snap->ps.clientNum ) ) {
 		return qfalse;
 	}
 	e = VRG_Ent( entityNum );
 	if ( !e ) {
 		return qfalse;
+	}
+	if ( !VRG_On() ) {
+		return VRG_SkinShot( e, point, dir, weapon );
 	}
 	if ( VRG_HeadShot( e, point, dir, weapon ) ) {
 		return qtrue;
@@ -840,6 +867,39 @@ static qboolean VRG_Shot( int entityNum, const vec3_t point, const vec3_t dir, i
 	return qtrue;
 }
 
+// the blood alone: where the shot met his skin, it bleeds (and out of the back, for a heavy round)
+static qboolean VRG_SkinShot( vrgEnt_t *e, const vec3_t point, const vec3_t dir, int weapon ) {
+	vec3_t p, d;
+	goreShot_t r;
+	float energy, rIn, rOut;
+
+	if ( !e->numBones || cg.time - e->lastSeen > 500 || !VRG_Pose( e ) ) {
+		return qfalse;
+	}
+	if ( !e->body ) {
+		int model;
+		if ( Gore_BodiesInUse() >= 16 || ( model = VRG_Model( e->hModel, NULL ) ) <= 0 || !( e->body = Gore_NewBody( model ) ) ) {
+			return qfalse;
+		}
+	}
+	VRG_ToModel( e, point, p, qfalse );
+	VectorNormalize2( dir, d );
+	VRG_ToModel( e, d, d, qtrue );
+	if ( !Gore_Probe( e->body, e->pose, p, d, &r ) ) {
+		if ( vr_goreDebug.integer ) {
+			CG_Printf( "vr blood: shot at %d missed its body\n", e->entityNum );
+		}
+		return qfalse;
+	}
+	VRG_Round( weapon, &energy, &rIn, &rOut );
+	r.exited = r.exited && rIn >= 0.0135f;      // (only a heavy round goes through)
+	VRG_Bleed( e->body, e->pose, &r, rIn, rOut, rIn >= 0.0135f, qfalse );
+	if ( vr_goreDebug.integer ) {
+		CG_Printf( "vr blood: %d shot (weapon %d)%s\n", e->entityNum, weapon, r.exited ? ", out the back" : "" );
+	}
+	return qtrue;
+}
+
 /*
 =================
 CG_VRGore_DropLanded
@@ -853,7 +913,7 @@ void CG_VRGore_DropLanded( int entityNum, const vec3_t point, const vec3_t norma
 	vrgEnt_t *e;
 	vec3_t p, tip, n, rp, rtip, hint;
 
-	if ( amount < 0.2f || !VRG_On() || !VRG_Runs() || entityNum < 0 || entityNum >= MAX_GENTITIES ||
+	if ( amount < 0.2f || !VRG_Active() || !VRG_Runs() || entityNum < 0 || entityNum >= MAX_GENTITIES ||
 		 ( cg.snap && entityNum == cg.snap->ps.clientNum ) ) {
 		return;
 	}
@@ -1591,7 +1651,7 @@ draw as the wounds' own blood, and it says so.
 qboolean CG_VRGore_TakeBlood( int entityNum, const refEntity_t *body, qboolean dead, const float *marks, int count ) {
 	vrgEnt_t *e;
 
-	if ( !VRG_On() || !cg_blood.integer || !CG_VRGore_BloodAtlas() || ( cg.snap && entityNum == cg.snap->ps.clientNum ) ) {
+	if ( !VRG_Active() || !cg_blood.integer || !CG_VRGore_BloodAtlas() || ( cg.snap && entityNum == cg.snap->ps.clientNum ) ) {
 		return qfalse;
 	}
 	e = VRG_Ent( entityNum );
@@ -1611,7 +1671,7 @@ void CG_VRGore_Body( centity_t *cent, refEntity_t *body, const char *modelName )
 	qboolean dead = ( cent->currentState.eFlags & EF_DEAD ) != 0;
 	vrgEnt_t *e;
 
-	if ( !VRG_On() || !body->hModel || ( cg.snap && num == cg.snap->ps.clientNum ) || !modelName || !modelName[0] ) {
+	if ( !VRG_Active() || !body->hModel || ( cg.snap && num == cg.snap->ps.clientNum ) || !modelName || !modelName[0] ) {
 		return;
 	}
 	e = VRG_Ent( num );
@@ -1647,7 +1707,7 @@ void CG_VRGore_Body( centity_t *cent, refEntity_t *body, const char *modelName )
 	}
 
 	// it just died: what was shot through falls off
-	if ( dead && !e->dead && e->body && VRG_Pose( e ) ) {
+	if ( dead && !e->dead && e->body && VRG_On() && VRG_Pose( e ) ) {
 		VRG_Sever( e, NULL );
 	}
 	e->dead = dead;

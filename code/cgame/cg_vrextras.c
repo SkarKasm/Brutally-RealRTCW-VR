@@ -420,6 +420,8 @@ void CG_VRX_WoundBy( int entityNum, const vec3_t point, const vec3_t dir, int we
 	if ( CG_VRX_Gore( VRX_WOUNDS ) ) {
 		VRX_NewWound( entityNum, VRW_BULLET, point, dir );
 	}
+	// the blood alone (voxel gore off): the wound bleeds runs down him all the same
+	CG_VRGore_Shot( entityNum, point, dir, weapon );
 }
 
 /*

@@ -1737,6 +1737,102 @@ int Gore_Shot( int body, const float *pose, const float point[3], const float di
 	return res.cells;
 }
 
+// where a bullet would meet the skin and leave the body again, as Gore_Shot finds it, without
+// opening anything (the blood alone, with the voxel gore off: a coarse body only to aim with)
+int Gore_Probe( int body, const float *pose, const float point[3], const float dir[3], goreShot_t *out ) {
+	Body *b = GetBody( body );
+	Model *m = b ? GetModel( b->model ) : nullptr;
+	goreShot_t res;
+
+	memset( &res, 0, sizeof( res ) );
+	if ( out ) {
+		*out = res;
+	}
+	if ( !m || !pose || b->piece ) {
+		return 0;
+	}
+	V3 p = ToV3( point ), d = gore::norm( ToV3( dir ) );
+	int bone = -1, child = -1;
+	float best = 1e9f;
+	for ( int i = 0; i < m->numBones; i++ ) {
+		int pa = m->parents[i];
+		if ( pa < 0 || ( m->flags[i] & 1 ) || ( m->flags[pa] & 1 ) ) {
+			continue;
+		}
+		float dist = SegDist( p, ToV3( pose + pa * 12 + 9 ), ToV3( pose + i * 12 + 9 ) );
+		if ( dist < best ) {
+			best = dist;
+			bone = pa;
+			child = i;
+		}
+	}
+	if ( m->numBones == 1 ) {
+		bone = child = 0;
+	}
+	if ( bone < 0 ) {
+		return 0;
+	}
+	Xf toRest = Mul( m->rest[bone], Inverse( PoseBone( pose, bone ) ) );
+	Xf toPose = Inverse( toRest );
+	V3 pr = Point( toRest, p ) * METRES, dr = gore::norm( Dir( toRest, d ) );
+	const float back = 0.35f, reach = 0.8f, step = b->vb.cell * 0.5f;
+	auto solid = [&]( V3 q ) {
+		int x = (int)floorf( ( q.x - b->vb.origin.x ) / b->vb.cell ), y = (int)floorf( ( q.y - b->vb.origin.y ) / b->vb.cell ),
+			z = (int)floorf( ( q.z - b->vb.origin.z ) / b->vb.cell );
+		return b->vb.in( x, y, z ) && b->vb.state[b->vb.id( x, y, z )] != gore::EMPTY;
+	};
+	auto walk = [&]( V3 from, float &tIn, float &tOut ) {
+		tIn = -1;
+		tOut = -1;
+		for ( float t = 0; t < back + reach; t += step ) {
+			bool s = solid( from + dr * t );
+			if ( tIn < 0 && s ) {
+				tIn = t;
+			} else if ( tIn >= 0 && !s ) {
+				tOut = t;
+				break;
+			}
+		}
+		return tIn >= 0;
+	};
+	V3 entry = pr - dr * back;
+	float tIn, tOut;
+	if ( !walk( entry, tIn, tOut ) ) {
+		// it missed the drawn body (hit boxes are bigger): aimed at the bone it passed, if close
+		V3 a = ToV3( m->rest[bone].t ) * METRES, c = ToV3( m->rest[child].t ) * METRES;
+		if ( m->numBones == 1 ) {
+			a = c = b->vb.origin + V3 { b->vb.nx * 0.5f, b->vb.ny * 0.5f, b->vb.nz * 0.5f } * b->vb.cell;
+		}
+		float t;
+		V3 onRay = pr + dr * gore::dot( a - pr, dr );
+		SegDist( onRay, a, c, &t );
+		V3 off = ( a + ( c - a ) * t ) - pr;
+		off = off - dr * gore::dot( off, dr );
+		if ( gore::len( off ) > 0.08f ) {
+			return 0;
+		}
+		entry = entry + off;
+		if ( !walk( entry, tIn, tOut ) ) {
+			return 0;
+		}
+	}
+	res.cells = 1;
+	res.exited = tOut > 0;
+	res.length = ( ( tOut > 0 ? tOut : tIn ) - tIn ) / METRES;
+	V3 r0 = ( entry + dr * tIn ) * ( 1.0f / METRES ), r1 = ( entry + dr * ( tOut > 0 ? tOut : tIn ) ) * ( 1.0f / METRES );
+	V3 e0 = Point( toPose, r0 ), e1 = Point( toPose, r1 );
+	memcpy( res.entry, &e0, sizeof( res.entry ) );
+	memcpy( res.exit, &e1, sizeof( res.exit ) );
+	res.bone = bone;
+	memcpy( res.restEntry, &r0, sizeof( res.restEntry ) );
+	memcpy( res.restExit, &r1, sizeof( res.restExit ) );
+	memcpy( res.restDir, &dr, sizeof( res.restDir ) );
+	if ( out ) {
+		*out = res;
+	}
+	return 1;
+}
+
 // the bone segment (bone to child) nearest a point of the pose, as Gore_Shot picks it
 static bool NearBone( Model *m, const float *pose, V3 p, int &bone, int &child ) {
 	float best = 1e9f;

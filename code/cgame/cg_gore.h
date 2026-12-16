@@ -63,6 +63,8 @@ int         Gore_BodiesInUse( void );
 // a bullet through body at point along dir (both in the pose it was drawn in)
 int         Gore_Shot( int body, const float *pose, const float point[3], const float dir[3],
 					   float radiusIn, float radiusOut, float energy, goreShot_t *out );
+// where a shot meets the skin and leaves again, as Gore_Shot, opening nothing. 0: it missed
+int         Gore_Probe( int body, const float *pose, const float point[3], const float dir[3], goreShot_t *out );
 
 // the parts shot clean off the body: each becomes a body of its own (written to pieces, with
 // its middle and its main bone in the rest pose), and is taken off this one. Returns how many.
