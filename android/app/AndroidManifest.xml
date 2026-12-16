@@ -3,8 +3,8 @@
      game starts in its own immersive (OpenXR) activity, as Meta's hybrid app sample does. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
 	package="com.brutallyrealrtcw.vr"
-	android:versionCode="4"
-	android:versionName="0.4-quest-test"
+	android:versionCode="5"
+	android:versionName="0.5-quest-test"
 	android:installLocation="auto">
 
 	<uses-sdk android:minSdkVersion="29" android:targetSdkVersion="32" />
@@ -58,6 +58,7 @@
 			<intent-filter>
 				<action android:name="android.intent.action.MAIN" />
 				<category android:name="android.intent.category.LAUNCHER" />
+				<category android:name="com.oculus.intent.category.2D" />
 			</intent-filter>
 		</activity>
 
@@ -68,15 +69,19 @@
 			android:process=":vr_process"
 			android:exported="true"
 			android:launchMode="singleTask"
+			android:taskAffinity="com.brutallyrealrtcw.vr.game"
 			android:screenOrientation="landscape"
 			android:resizeableActivity="false"
 			android:excludeFromRecents="true"
 			android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen"
 			android:configChanges="density|orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode">
+			<!-- MAIN + the VR categories mark it immersive: without MAIN the headset can treat it
+			     as one more flat panel and show its (black) window in front of the game. Its own
+			     task, so the launcher's panel isn't reused for it. -->
 			<intent-filter>
+				<action android:name="android.intent.action.MAIN" />
 				<category android:name="com.oculus.intent.category.VR" />
 				<category android:name="org.khronos.openxr.intent.category.IMMERSIVE_HMD" />
-				<category android:name="android.intent.category.LAUNCHER" />
 			</intent-filter>
 		</activity>
 	</application>
