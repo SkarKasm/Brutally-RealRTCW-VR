@@ -398,6 +398,7 @@ static cvar_t *vr_weaponPitch;
 static cvar_t *vr_menuDistance;
 static cvar_t *vr_menuWidth;
 static cvar_t *vr_hudDistance;
+static cvar_t *vr_debugView;      // test: 1 both eyes see the left eye's image, 2 the eyes swapped
 static cvar_t *vr_hudWidth;
 static cvar_t *vr_hudHeight;
 static cvar_t *vr_mirror;
@@ -1405,6 +1406,7 @@ void CL_VR_Init( void ) {
 	vr_menuDistance = Cvar_Get( "vr_menuDistance", "2.0", CVAR_ARCHIVE );
 	vr_menuWidth = Cvar_Get( "vr_menuWidth", "2.4", CVAR_ARCHIVE );
 	vr_hudDistance = Cvar_Get( "vr_hudDistance", "1.3", CVAR_ARCHIVE );
+	vr_debugView = Cvar_Get( "vr_debugView", "0", 0 );
 	vr_hudWidth = Cvar_Get( "vr_hudWidth", "1.5", CVAR_ARCHIVE );
 	vr_hudHeight = Cvar_Get( "vr_hudHeight", "-0.05", CVAR_ARCHIVE );
 	vr_mirror = Cvar_Get( "vr_mirror", "1", CVAR_ARCHIVE );
@@ -3139,6 +3141,12 @@ static void VR_SubmitFrame( qboolean eyes, qboolean ui, qboolean uiInWorld ) {
 			projViews[eye].subImage.swapchain = xr.eyes[eye].handle;
 			projViews[eye].subImage.imageRect.extent.width = xr.eyes[eye].width;
 			projViews[eye].subImage.imageRect.extent.height = xr.eyes[eye].height;
+		}
+		if ( vr_debugView && vr_debugView->integer == 1 ) {
+			projViews[1] = projViews[0];                        // one image for both eyes, flat
+		} else if ( vr_debugView && vr_debugView->integer == 2 ) {
+			projViews[0].subImage.swapchain = xr.eyes[1].handle; // each eye shown the other's image
+			projViews[1].subImage.swapchain = xr.eyes[0].handle;
 		}
 		layers[n++] = (XrCompositionLayerBaseHeader *)&projLayer;
 	}

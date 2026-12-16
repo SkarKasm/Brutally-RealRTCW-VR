@@ -786,6 +786,12 @@ Display a *nix dialog box
 */
 dialogResult_t Sys_Dialog( dialogType_t type, const char *message, const char *title )
 {
+#ifdef __ANDROID__
+	// Quest: no desktop dialog programs; running them forks the app, and the child crashes
+	// (binder can't be used after fork). Log it and take the default answer.
+	Com_Printf( "%s: %s\n", title, message );
+	return type == DT_YES_NO ? DR_NO : DR_OK;
+#else
 	typedef enum
 	{
 		NONE = 0,
@@ -847,6 +853,7 @@ dialogResult_t Sys_Dialog( dialogType_t type, const char *message, const char *t
 
 	Com_DPrintf( S_COLOR_YELLOW "WARNING: failed to show a dialog\n" );
 	return DR_OK;
+#endif
 }
 #endif
 
