@@ -2717,9 +2717,14 @@ $(B)/$(BASEGAME)/cgame_sp_$(SHLIBNAME): $(Q3CGOBJ)
 	$(echo_cmd) "LD $@"
 	$(Q)$(CXX) $(CFLAGS) $(SHLIBLDFLAGS) $(CGAME_LINK_CXX) -o $@ $(Q3CGOBJ) $(LIBS)
 else
+# Quest / Android: the C++ runtime (Jolt, the gore) is the APK's libc++_shared.so. On a desktop
+# the game binary brings it; Android loads the app's libraries privately, so the cgame must name it.
+ifneq ($(findstring android,$(CC)),)
+CGAME_LINK_CXX_SO=-lc++_shared
+endif
 $(B)/$(BASEGAME)/cgame.sp.$(SHLIBNAME): $(Q3CGOBJ)
 	$(echo_cmd) "LD $@"
-	$(Q)$(CC) $(CFLAGS) $(SHLIBLDFLAGS) -o $@ $(Q3CGOBJ) $(LIBS)
+	$(Q)$(CC) $(CFLAGS) $(SHLIBLDFLAGS) -o $@ $(Q3CGOBJ) $(LIBS) $(CGAME_LINK_CXX_SO)
 endif
 $(B)/$(BASEGAME)/vm/cgame.sp.qvm: $(Q3CGVMOBJ) $(CGDIR)/cg_syscalls.asm $(Q3ASM)
 	$(echo_cmd) "Q3ASM $@"
