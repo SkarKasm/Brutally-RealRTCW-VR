@@ -1,4 +1,4 @@
-Brutally RealRTCW VR for standalone Quest 3 / 3S, version 0.16 (test build)
+Brutally RealRTCW VR for standalone Quest 3 / 3S, version 0.17 (test build)
 ===========================================================================
 
 The PC mod running on the headset itself, no PC or cable needed while you play.
@@ -16,6 +16,12 @@ If the game slows down in big fights, set Gore detail to Medium or Low in the la
 settings, or turn the hit reactions off with the extra console command
 +set vr_activeRagdolls 0
 or RealBlood's runs off with +set vr_bloodRuns 0
+
+New in 0.17:
+  - Sound now uses OpenAL, like the PC version. Music comes back and gunfire is no longer
+    muffled or silent after you die and load a checkpoint.
+  - The menus use the full widescreen layout, so buttons on the right side (such as Load
+    Game in the load menu) are in view, and the cursor sits exactly where you point.
 
 Two speed-ups for big maps (new in 0.16), each with an extra console command to turn it off
 if something looks wrong:

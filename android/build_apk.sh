@@ -1,11 +1,11 @@
 #!/bin/bash
 # Packs the Quest APK from the native build (android/build_native.sh) without Gradle.
-#   ANDROID_HOME=... NDK=... SDL3_SRC=... SDL3_ANDROID=... FFMPEG_ANDROID=... OPENXR_LOADER=... \
+#   ANDROID_HOME=... NDK=... SDL3_SRC=... SDL3_ANDROID=... FFMPEG_ANDROID=... OPENXR_LOADER=... OPENAL_ANDROID=... \
 #   MOD_GAME_DIR=<the PC download's "game" folder, for the mod's pk3s> android/build_apk.sh
 set -e
 cd "$(dirname "$0")/.."
 ROOT=$PWD
-: "${ANDROID_HOME:?}" "${NDK:?}" "${SDL3_SRC:?}" "${SDL3_ANDROID:?}" "${FFMPEG_ANDROID:?}" "${OPENXR_LOADER:?}" "${MOD_GAME_DIR:?}"
+: "${ANDROID_HOME:?}" "${NDK:?}" "${SDL3_SRC:?}" "${SDL3_ANDROID:?}" "${FFMPEG_ANDROID:?}" "${OPENXR_LOADER:?}" "${OPENAL_ANDROID:?}" "${MOD_GAME_DIR:?}"
 BT=$ANDROID_HOME/build-tools/35.0.0
 JAR=$ANDROID_HOME/platforms/android-34/android.jar
 NATIVE=$ROOT/build/release-linux-arm64-nosteam
@@ -29,6 +29,9 @@ cp "$ROOT/build/android-gl4es/libs/arm64-v8a/libgl4es.so" "$L/"
 cp "$SDL3_ANDROID/lib/libSDL3.so" "$L/"
 for f in avformat avcodec avutil swscale swresample; do cp "$FFMPEG_ANDROID/lib/lib$f.so" "$L/"; done
 cp "$OPENXR_LOADER" "$L/libopenxr_loader.so"
+# OpenAL Soft (the PC's sound system: music, voices, fades; the engine's own mixer stubs
+# them out), built for arm64 with its OpenSL ES backend, see android/README-BUILD.md
+cp "$OPENAL_ANDROID/libopenal.so" "$L/"
 cp "$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" "$L/"
 "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded "$L"/*.so
 

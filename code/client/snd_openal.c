@@ -2984,8 +2984,8 @@ static cvar_t *s_alCapture;
 #define ALDRIVER_DEFAULT "OpenAL32.dll"
 #elif defined(__APPLE__)
 #define ALDRIVER_DEFAULT "libopenal.dylib"
-#elif defined(__OpenBSD__)
-#define ALDRIVER_DEFAULT "libopenal.so"
+#elif defined(__OpenBSD__) || defined(__ANDROID__)
+#define ALDRIVER_DEFAULT "libopenal.so"     // (Android: OpenAL Soft in the APK, android/build_apk.sh)
 #else
 #define ALDRIVER_DEFAULT "libopenal.so.1"
 #endif

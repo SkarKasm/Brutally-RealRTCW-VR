@@ -29,6 +29,8 @@ If you have questions concerning this license or the applicable additional terms
 #ifndef __UI_PUBLIC_H__
 #define __UI_PUBLIC_H__
 
+#define UI_MOUSE_ABSOLUTE   0x100000    // RealRTCW-VR, see UI_MOUSE_EVENT
+
 #define UI_API_VERSION  4
 
 typedef struct {
@@ -207,7 +209,7 @@ typedef enum {
 	UI_KEY_EVENT,
 //	void	UI_KeyEvent( int key );
 
-	UI_MOUSE_EVENT,
+	UI_MOUSE_EVENT,     // RealRTCW-VR: dx and dy both UI_MOUSE_ABSOLUTE + a position: the cursor goes there
 //	void	UI_MouseEvent( int dx, int dy );
 
 	UI_REFRESH,

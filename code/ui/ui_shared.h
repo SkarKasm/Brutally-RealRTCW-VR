@@ -522,4 +522,9 @@ int         trap_PC_SourceFileAndLine( int handle, char *filename, int *line );
 
 void UI_SetScreenPlacement(screenPlacement_e hpos, screenPlacement_e vpos);
 
+// VR: the menu panel shows RealRTCW's full widescreen layout (x -107..747)
+#define UI_VR_WIDE_X    -107.0f
+#define UI_VR_WIDE_W    854.0f
+extern int          ui_vrWide;
+
 #endif

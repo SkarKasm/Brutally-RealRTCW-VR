@@ -354,6 +354,7 @@ static struct {
 	float           pointerU, pointerV;
 	vec3_t          pointerStart, pointerEnd;   // play space, game units
 	float           uiCursorX, uiCursorY;       // where we believe the UI cursor is
+	qboolean        cursorSynced;               // the UI's cursor put where we believe it is
 	int             lastMenuScrollTime;
 
 	qboolean        gameButtonsLive;    // +commands are currently held down
@@ -397,6 +398,12 @@ static cvar_t *vr_roomScale;
 static cvar_t *vr_weaponPitch;
 static cvar_t *vr_menuDistance;
 static cvar_t *vr_menuWidth;
+static cvar_t *vr_menuWide;
+// the menu panel: RealRTCW's menus are laid out for a widescreen, 640 x 480 coordinates
+// from -107 to 747 across (as ui_local.h UI_VR_WIDE_X / _W)
+#define VR_MENU_X       -107.0f
+#define VR_MENU_W       854.0f
+#define VR_MENU_ASPECT  ( 480.0f / VR_MENU_W )
 static cvar_t *vr_hudDistance;
 static cvar_t *vr_debugView;      // test: 1 both eyes see the left eye's image, 2 the eyes swapped
 static cvar_t *vr_hudWidth;
@@ -2932,7 +2939,7 @@ static qboolean VR_PointerHit( int hand, float *u, float *v, XrVector3f *hitPos 
 	ly = rel[0] * py[0] + rel[1] * py[1] + rel[2] * py[2];
 
 	w = vr_menuWidth->value;
-	h = w * 0.75f;
+	h = w * VR_MENU_ASPECT;
 	*u = lx / w + 0.5f;
 	*v = 0.5f - ly / h;
 	return *u >= 0.0f && *u <= 1.0f && *v >= 0.0f && *v <= 1.0f;
@@ -2940,7 +2947,7 @@ static qboolean VR_PointerHit( int hand, float *u, float *v, XrVector3f *hitPos 
 
 // keep our idea of the UI cursor in step with real mouse input
 void CL_VR_MouseMoved( int dx, int dy ) {
-	xr.uiCursorX = Com_Clamp( 0, SCREEN_WIDTH, xr.uiCursorX + dx );
+	xr.uiCursorX = Com_Clamp( VR_MENU_X, VR_MENU_X + VR_MENU_W, xr.uiCursorX + dx );
 	xr.uiCursorY = Com_Clamp( 0, SCREEN_HEIGHT, xr.uiCursorY + dy );
 }
 
@@ -2978,15 +2985,17 @@ static void VR_MenuControls( void ) {
 	}
 
 	if ( xr.pointerHit ) {
-		int x = (int)( u * SCREEN_WIDTH ), y = (int)( v * SCREEN_HEIGHT );
+		// the menu panel is widescreen: 640 x 480 coordinates from -107 to 747 across
+		int x = (int)( VR_MENU_X + u * VR_MENU_W ), y = (int)( v * SCREEN_HEIGHT );
 		int dx = x - (int)xr.uiCursorX, dy = y - (int)xr.uiCursorY;
 
 		xr.pointerU = u;
 		xr.pointerV = v;
-		if ( ( dx || dy ) && uivm && ( Key_GetCatcher() & KEYCATCH_UI ) ) {
-			VM_Call( uivm, UI_MOUSE_EVENT, dx, dy );
+		if ( ( dx || dy || !xr.cursorSynced ) && uivm && ( Key_GetCatcher() & KEYCATCH_UI ) ) {
+			VM_Call( uivm, UI_MOUSE_EVENT, UI_MOUSE_ABSOLUTE + x, UI_MOUSE_ABSOLUTE + y );    // where it points, exactly
 			xr.uiCursorX = x;
 			xr.uiCursorY = y;
+			xr.cursorSynced = qtrue;
 		}
 	}
 
@@ -3223,7 +3232,8 @@ static void VR_SubmitFrame( qboolean eyes, qboolean ui, qboolean uiInWorld ) {
 		quadLayer.subImage.imageRect.extent.width = xr.ui.width;
 		quadLayer.subImage.imageRect.extent.height = xr.ui.height;
 		quadLayer.size.width = w;
-		quadLayer.size.height = w * 0.75f;  // the UI is a 4:3 virtual screen
+		// the HUD is a 4:3 virtual screen; the menus are laid out widescreen (VR_MENU_W)
+		quadLayer.size.height = w * ( uiInWorld ? VR_MENU_ASPECT : 0.75f );
 		if ( uiInWorld ) {
 			quadLayer.space = xr.playSpace;
 			quadLayer.pose = xr.menuPose;
@@ -3317,6 +3327,12 @@ qboolean CL_VR_RenderFrame( void ) {
 		}
 	}
 	uiInWorld = xr.menuMode || !worldVisible;
+	if ( !vr_menuWide ) {
+		vr_menuWide = Cvar_Get( "vr_menuWide", "0", CVAR_ROM );
+	}
+	if ( vr_menuWide->integer != uiInWorld ) {
+		Cvar_Set( "vr_menuWide", uiInWorld ? "1" : "0" );     // the menus draw for the panel's shape (ui_shared.c)
+	}
 	if ( uiInWorld && !xr.menuPlaced ) {
 		VR_PlaceMenu();
 	}
@@ -3438,8 +3454,7 @@ void CL_VR_Cursor_f( void ) {
 		Com_Printf( "usage: vr_cursor <x> <y> (with a menu open)\n" );
 		return;
 	}
-	VM_Call( uivm, UI_MOUSE_EVENT, -SCREEN_WIDTH * 2, -SCREEN_HEIGHT * 2 );     // to the corner...
-	VM_Call( uivm, UI_MOUSE_EVENT, atoi( Cmd_Argv( 1 ) ), atoi( Cmd_Argv( 2 ) ) );  // ...then out
+	VM_Call( uivm, UI_MOUSE_EVENT, UI_MOUSE_ABSOLUTE + atoi( Cmd_Argv( 1 ) ), UI_MOUSE_ABSOLUTE + atoi( Cmd_Argv( 2 ) ) );
 	xr.uiCursorX = atoi( Cmd_Argv( 1 ) );
 	xr.uiCursorY = atoi( Cmd_Argv( 2 ) );
 }

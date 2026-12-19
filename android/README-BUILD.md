@@ -22,6 +22,7 @@ export SDL3_SRC=~/SDL3-3.4.8
 export SDL3_ANDROID=~/sdl3-android       # cmake -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 ... && cmake --install
 export FFMPEG_ANDROID=~/ffmpeg-android   # ./configure --target-os=android --arch=aarch64 --enable-shared --disable-everything --enable-decoder=vp8,vp9,opus,vorbis ...
 export OPENXR_LOADER=~/oxr/jni/arm64-v8a/libopenxr_loader.so
+export OPENAL_ANDROID=~/openal-android     # OpenAL Soft 1.24.3: cmake -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DALSOFT_UTILS=OFF -DALSOFT_EXAMPLES=OFF -DALSOFT_REQUIRE_OPENSL=ON, then libopenal.so here
 export MOD_GAME_DIR="<the PC download>/game" # the mod's pk3s and vr_controls.cfg go in the APK
 
 android/build_native.sh

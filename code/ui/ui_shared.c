@@ -253,8 +253,20 @@ UI_AdjustFrom640
 Adjusted for resolution and screen aspect ratio
 ================
 */
+// RealRTCW-VR: the headset's menu panel is widescreen, as RealRTCW lays its menus out (-107 to
+// 747 across, 854 wide): set by the menus (ui_main.c) from vr_menuWide, never by the HUD
+int ui_vrWide;
+
 void UI_AdjustFrom640( float *x, float *y, float *w, float *h ) {
 	// expect valid pointers
+	if ( ui_vrWide ) {
+		float xs = DC->glconfig.vidWidth * ( 1.0f / UI_VR_WIDE_W ), ys = DC->glconfig.vidHeight * ( 1.0f / 480.0f );
+		*x = ( *x - UI_VR_WIDE_X ) * xs;
+		*w *= xs;
+		*y *= ys;
+		*h *= ys;
+		return;
+	}
 #if 0
 	*x = *x * DC->scale + DC->bias;
 	*y *= DC->scale;

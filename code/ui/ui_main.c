@@ -684,6 +684,7 @@ void _UI_Refresh( int realtime ) {
 
 	uiInfo.uiDC.frameTime = realtime - uiInfo.uiDC.realTime;
 	uiInfo.uiDC.realTime = realtime;
+	ui_vrWide = trap_Cvar_VariableValue( "vr_menuWide" ) != 0;     // RealRTCW-VR
 
 	previousTimes[index % UI_FPS_FRAMES] = uiInfo.uiDC.frameTime;
 	index++;
@@ -1705,7 +1706,7 @@ static void UI_DrawMapLevelshot( rectDef_t *rect ) {
 		// RealRTCW-VR: the loading screen's level shot is laid out wider than the screen
 		// (-107 to 747) so it fills a widescreen monitor. The headset's panel is 640 x 480
 		// with no room either side, so it came out cropped and zoomed: fit it whole there.
-		if ( VR_RenderWidth() && !ui_fixedAspect.integer && w > 640.0f ) {
+		if ( VR_RenderWidth() && !ui_fixedAspect.integer && !ui_vrWide && w > 640.0f ) {
 			vec4_t black = { 0, 0, 0, 1 };
 			float s = 640.0f / w;
 			DC->fillRect( 0, 0, 640, 480, black );
@@ -7339,12 +7340,21 @@ UI_MouseEvent
 =================
 */
 void _UI_MouseEvent( int dx, int dy ) {
+	float minX = ui_vrWide ? UI_VR_WIDE_X : 0, maxX = ui_vrWide ? UI_VR_WIDE_X + UI_VR_WIDE_W : SCREEN_WIDTH;
+
+	// RealRTCW-VR: the laser pointer says where the cursor is, not how far it moved
+	// (UI_MOUSE_ABSOLUTE added to both), so it can't drift from where you point
+	if ( dx >= UI_MOUSE_ABSOLUTE / 2 && dy >= UI_MOUSE_ABSOLUTE / 2 ) {
+		dx = dx - UI_MOUSE_ABSOLUTE - uiInfo.uiDC.cursorx;
+		dy = dy - UI_MOUSE_ABSOLUTE - uiInfo.uiDC.cursory;
+	}
+
 	// update mouse screen position
 	uiInfo.uiDC.cursorx += dx;
-	if ( uiInfo.uiDC.cursorx < 0 ) {
-		uiInfo.uiDC.cursorx = 0;
-	} else if ( uiInfo.uiDC.cursorx > SCREEN_WIDTH ) {
-		uiInfo.uiDC.cursorx = SCREEN_WIDTH;
+	if ( uiInfo.uiDC.cursorx < minX ) {
+		uiInfo.uiDC.cursorx = minX;
+	} else if ( uiInfo.uiDC.cursorx > maxX ) {
+		uiInfo.uiDC.cursorx = maxX;
 	}
 
 	uiInfo.uiDC.cursory += dy;
@@ -7694,6 +7704,7 @@ to prevent it from blinking away too rapidly on local or lan games.
 ========================
 */
 void UI_DrawConnectScreen( qboolean overlay ) {
+	ui_vrWide = trap_Cvar_VariableValue( "vr_menuWide" ) != 0;     // RealRTCW-VR
 	char            *s;
 	uiClientState_t cstate;
 	char info[MAX_INFO_VALUE];
