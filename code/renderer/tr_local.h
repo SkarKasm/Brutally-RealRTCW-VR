@@ -584,6 +584,9 @@ typedef struct {
 
 	qboolean vrEye;                 // RealRTCW-VR: asymmetric headset projection from vrFovTan
 	float vrFovTan[4];              // left, right, up, down tangents (left/down negative)
+	qboolean farCull;               // RealRTCW-VR: nothing past farPlane can be seen (the fog hides it)
+	qboolean farKeepSky;            // or isn't drawn (r_farCullDist), but the sky still is
+	cplane_t farPlane;
 
 	int dirty;
 
@@ -1418,6 +1421,9 @@ extern cvar_t  *r_speeds;               // various levels of information display
 extern cvar_t  *r_detailTextures;       // enables/disables detail texturing stages
 extern cvar_t  *r_novis;                // disable/enable usage of PVS
 extern cvar_t  *r_nocull;
+extern cvar_t  *r_farCull;
+extern cvar_t  *r_farCullDist;
+extern cvar_t  *r_farCullScale;
 extern cvar_t  *r_facePlaneCull;        // enables culling of planar surfaces with back side test
 extern cvar_t  *r_nocurves;
 extern cvar_t  *r_showcluster;

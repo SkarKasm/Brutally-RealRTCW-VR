@@ -1,4 +1,4 @@
-Brutally RealRTCW VR for standalone Quest 3 / 3S, version 0.15 (test build)
+Brutally RealRTCW VR for standalone Quest 3 / 3S, version 0.16 (test build)
 ===========================================================================
 
 The PC mod running on the headset itself, no PC or cable needed while you play.
@@ -16,6 +16,13 @@ If the game slows down in big fights, set Gore detail to Medium or Low in the la
 settings, or turn the hit reactions off with the extra console command
 +set vr_activeRagdolls 0
 or RealBlood's runs off with +set vr_bloodRuns 0
+
+Two speed-ups for big maps (new in 0.16), each with an extra console command to turn it off
+if something looks wrong:
+  - the game builds each frame's scene once and shows it to both eyes  +set vr_eyeReplay 0
+  - on a map with distance fog, nothing past the fog's end is drawn    +set r_farCull 0
+  - optional: a draw distance for maps without fog, in game units (the sky is still drawn,
+    distant scenery pops in), e.g. +set r_farCullDist 6000 (0, the default: off)
 
 Not in this build: the classic RealRTCW co-op mode (launcher 5 and 6 on the PC), Steam
 friend joining and Steam achievements (there is no Steam on Quest).

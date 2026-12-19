@@ -471,6 +471,21 @@ static void R_RecursiveWorldNode( mnode_t *node, unsigned int planeBits, unsigne
 				}
 			}
 
+			// RealRTCW-VR: past the end of the distance fog (or r_farCullDist: past it only
+			// the sky is drawn)
+			if ( planeBits & 16 ) {
+				r = BoxOnPlaneSide( node->mins, node->maxs, &tr.viewParms.farPlane );
+				if ( r == 2 ) {
+					if ( !tr.viewParms.farKeepSky ) {
+						return;
+					}
+					planeBits = ( planeBits & ~16 ) | 32;
+				}
+				if ( r == 1 ) {
+					planeBits &= ~16;
+				}
+			}
+
 		}
 
 		if ( node->contents != -1 ) {
@@ -520,6 +535,19 @@ static void R_RecursiveWorldNode( mnode_t *node, unsigned int planeBits, unsigne
 
 		// RF, hack, dlight elimination above is unreliable
 		dlightBits = 0xffffffff;
+
+		// RealRTCW-VR: a leaf past r_farCullDist gives only its sky
+		if ( planeBits & 32 ) {
+			mark = node->firstmarksurface;
+			c = node->nummarksurfaces;
+			while ( c-- ) {
+				surf = *mark++;
+				if ( surf->shader->isSky ) {
+					R_AddWorldSurface( surf, 0 );
+				}
+			}
+			return;
+		}
 
 		tr.pc.c_leafs++;
 
@@ -715,5 +743,5 @@ void R_AddWorldSurfaces( void ) {
 	if ( tr.refdef.num_dlights > MAX_DLIGHTS ) {
 		tr.refdef.num_dlights = MAX_DLIGHTS ;
 	}
-	R_RecursiveWorldNode( tr.world->nodes, 15, ( 1ULL << tr.refdef.num_dlights ) - 1 );
+	R_RecursiveWorldNode( tr.world->nodes, tr.viewParms.farCull ? 31 : 15, ( 1ULL << tr.refdef.num_dlights ) - 1 );
 }

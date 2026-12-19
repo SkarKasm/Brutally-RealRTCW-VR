@@ -339,6 +339,16 @@ int R_CullLocalBox( vec3_t bounds[2] ) {
 		}
 		anyBack |= back;
 	}
+	if ( tr.viewParms.farCull && tr.viewParms.farKeepSky ) {     // (past a fog, a character still shows dark against the sky)
+		for ( j = 0 ; j < 8 ; j++ ) {
+			if ( DotProduct( transformed[j], tr.viewParms.farPlane.normal ) > tr.viewParms.farPlane.dist ) {
+				break;
+			}
+		}
+		if ( j == 8 ) {
+			return CULL_OUT;    // all past the fog
+		}
+	}
 
 	if ( !anyBack ) {
 		return CULL_IN;     // completely inside frustum
@@ -382,6 +392,10 @@ int R_CullPointAndRadius( vec3_t pt, float radius ) {
 		} else if ( dist <= radius )   {
 			mightBeClipped = qtrue;
 		}
+	}
+
+	if ( tr.viewParms.farCull && tr.viewParms.farKeepSky && DotProduct( pt, tr.viewParms.farPlane.normal ) - tr.viewParms.farPlane.dist < -radius ) {
+		return CULL_OUT;    // past the fog
 	}
 
 	if ( mightBeClipped ) {
@@ -1817,6 +1831,68 @@ A view may be either the actual camera view,
 or a mirror / remote location
 ================
 */
+/*
+================
+R_SetupFarCull
+
+RealRTCW-VR: a map's distance fog (linear, "farclip") is solid past its end, and the screen is
+cleared to it instead of the sky: nothing further off can be seen, so none of it is drawn. The
+stock renderer only moves the far plane in, still sending every surface the vis lets through,
+which on a big outdoor map is most of it. r_farCull 2: a density fog too, past where it's all
+but solid (the sky shows behind it, so that's a little less safe). 0: as before.
+================
+*/
+// how far off a fog hides everything: a linear one at its end, a density one where under a
+// 512th of what's behind it still shows (e^-6.24), 0 if never
+static float R_FogSolidAt( const glfog_t *f ) {
+	if ( !f->registered ) {
+		return 0;
+	}
+	if ( f->mode == GL_LINEAR ) {
+		return f->end;
+	}
+	if ( f->mode == GL_EXP && f->density > 0 && r_farCull->integer >= 2 ) {
+		return 6.24f / f->density;
+	}
+	return 0;
+}
+
+static void R_SetupFarCull( viewParms_t *v ) {
+	float end;
+
+	v->farCull = qfalse;
+	v->farKeepSky = qfalse;
+	if ( !r_farCull->integer || r_nocull->integer || v->isPortal || ( tr.refdef.rdflags & ( RDF_NOWORLDMODEL | RDF_SKYBOXPORTAL ) ) ) {
+		return;
+	}
+	end = R_FogSolidAt( &glfogsettings[FOG_TARGET] );
+	// still fading from another fog: the further of the two
+	if ( end > 0 && glfogsettings[FOG_TARGET].finishTime && glfogsettings[FOG_TARGET].finishTime >= tr.refdef.time ) {
+		float last = R_FogSolidAt( &glfogsettings[FOG_LAST] );
+		end = last > 0 ? MAX( end, last ) : 0;
+	}
+	if ( end > 0 && r_farCullScale->value > 1 ) {
+		end *= r_farCullScale->value;   // (a fog that's drawn as a dark shape against the sky: kept a way past its end)
+	}
+	// r_farCullDist: no further than this anyway, the sky still drawn behind (things pop in)
+	if ( r_farCullDist->value > 0 && ( end <= 0 || end > r_farCullDist->value ) ) {
+		end = MAX( r_farCullDist->value, 512 );
+		v->farKeepSky = qtrue;
+	}
+	if ( end <= 0 ) {
+		return;
+	}
+	if ( tr.refdef.rdflags & RDF_SNOOPERVIEW ) {
+		end += 1000;    // (as R_SetFrameFog)
+	}
+	end += 64;
+	VectorNegate( v->or.axis[0], v->farPlane.normal );
+	v->farPlane.dist = -( DotProduct( v->or.origin, v->or.axis[0] ) + end );
+	v->farPlane.type = PLANE_NON_AXIAL;
+	SetPlaneSignbits( &v->farPlane );
+	v->farCull = qtrue;
+}
+
 void R_RenderView( viewParms_t *parms ) {
 	int firstDrawSurf;
 	int numDrawSurfs;
@@ -1839,6 +1915,7 @@ void R_RenderView( viewParms_t *parms ) {
 	R_RotateForViewer();
 
 	R_SetupProjection(&tr.viewParms, r_zproj->value, qtrue);
+	R_SetupFarCull( &tr.viewParms );
 
 	R_GenerateDrawSurfs();
 

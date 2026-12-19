@@ -99,6 +99,9 @@ cvar_t  *r_speeds;
 cvar_t  *r_fullbright;
 cvar_t  *r_novis;
 cvar_t  *r_nocull;
+cvar_t  *r_farCull;     // RealRTCW-VR
+cvar_t  *r_farCullDist;
+cvar_t  *r_farCullScale;
 cvar_t  *r_facePlaneCull;
 cvar_t  *r_showcluster;
 cvar_t  *r_nocurves;
@@ -1416,6 +1419,13 @@ void R_Register( void ) {
 	r_drawentities = ri.Cvar_Get( "r_drawentities", "1", CVAR_CHEAT );
 	r_ignore = ri.Cvar_Get( "r_ignore", "1", CVAR_CHEAT );
 	r_nocull = ri.Cvar_Get( "r_nocull", "0", CVAR_CHEAT );
+#ifdef __ANDROID__
+	r_farCull = ri.Cvar_Get( "r_farCull", "1", CVAR_ARCHIVE );
+#else
+	r_farCull = ri.Cvar_Get( "r_farCull", "0", CVAR_ARCHIVE );     // (the Quest's; the PC draws as it always has)
+#endif
+	r_farCullDist = ri.Cvar_Get( "r_farCullDist", "0", CVAR_ARCHIVE );
+	r_farCullScale = ri.Cvar_Get( "r_farCullScale", "1", CVAR_ARCHIVE );
 	r_novis = ri.Cvar_Get( "r_novis", "0", CVAR_CHEAT );
 	r_showcluster = ri.Cvar_Get( "r_showcluster", "0", CVAR_CHEAT );
 	r_speeds = ri.Cvar_Get( "r_speeds", "0", CVAR_CHEAT );

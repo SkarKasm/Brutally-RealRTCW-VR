@@ -430,6 +430,118 @@ void CL_CM_LoadMap( const char *mapname ) {
 }
 
 /*
+==============================================================================
+
+RealRTCW-VR: one scene for both eyes (vr_eyeReplay)
+
+The cgame builds the frame's scene once, for the left eye: every call it makes to the
+renderer's scene (entities, polys, lights, coronas, fog, the views and any picture drawn
+over them) is written down as it goes through, and the right eye gets the same calls again
+instead of a second run of the cgame. The renderer still places each eye where it is and
+culls for it. The scope's picture is drawn once anyway (first eye), so it isn't written down.
+
+==============================================================================
+*/
+enum {
+	VRR_CLEAR = 1, VRR_ENT, VRR_POLY, VRR_POLYS, VRR_LIGHT, VRR_CORONA, VRR_FOG, VRR_SCENE,
+	VRR_COLOR, VRR_COLORNULL, VRR_PIC, VRR_PICGRAD
+};
+
+static struct {
+	byte    *buf;
+	int     size, used;
+	int     state;          // 0 off, 1 writing down (first eye), 2 ready for the second
+	int     skip;           // inside the scope's picture
+	qboolean failed;
+	int     frame;
+} vrRec;
+
+static cvar_t *vr_eyeReplay;
+
+static void *VRR_Op( int op, int bytes ) {
+	int need = 8 + ( ( bytes + 3 ) & ~3 );
+	int *h;
+	if ( vrRec.state != 1 || vrRec.skip || vrRec.failed ) {
+		return NULL;
+	}
+	if ( vrRec.used + need > vrRec.size ) {
+		int ns = vrRec.size ? vrRec.size * 2 : 1024 * 1024;
+		byte *nb;
+		while ( ns < vrRec.used + need ) {
+			ns *= 2;
+		}
+		if ( ns > 64 * 1024 * 1024 || !( nb = realloc( vrRec.buf, ns ) ) ) {
+			vrRec.failed = qtrue;
+			return NULL;
+		}
+		vrRec.buf = nb;
+		vrRec.size = ns;
+	}
+	h = (int *)( vrRec.buf + vrRec.used );
+	h[0] = op;
+	h[1] = need;
+	vrRec.used += need;
+	return h + 2;
+}
+
+static void VRR_Write( int op, const void *a, int na ) {
+	void *d = VRR_Op( op, na );
+	if ( d && na ) {
+		memcpy( d, a, na );
+	}
+}
+
+static void VRR_Replay( void ) {
+	int at = 0;
+	while ( at < vrRec.used ) {
+		int *h = (int *)( vrRec.buf + at );
+		byte *d = (byte *)( h + 2 );
+		int *i = (int *)d;
+		float *f = (float *)d;
+		at += h[1];
+		switch ( h[0] ) {
+		case VRR_CLEAR:
+			re.ClearScene();
+			break;
+		case VRR_ENT:
+			re.AddRefEntityToScene( (refEntity_t *)d );
+			break;
+		case VRR_POLY:
+			re.AddPolyToScene( i[0], i[1], (polyVert_t *)( i + 2 ) );
+			break;
+		case VRR_POLYS:
+			re.AddPolysToScene( i[0], i[1], (polyVert_t *)( i + 3 ), i[2] );
+			break;
+		case VRR_LIGHT:
+			re.AddLightToScene( f, f[3], f[4], f[5], f[6], i[7] );
+			break;
+		case VRR_CORONA:
+			re.AddCoronaToScene( f, f[3], f[4], f[5], f[6], i[7], i[8] );
+			break;
+		case VRR_FOG:
+			re.SetFog( i[0], i[1], i[2], f[3], f[4], f[5], f[6] );
+			break;
+		case VRR_SCENE:
+			re.RenderScene( (refdef_t *)d );
+			break;
+		case VRR_COLOR:
+			re.SetColor( f );
+			break;
+		case VRR_COLORNULL:
+			re.SetColor( NULL );
+			break;
+		case VRR_PIC:
+			re.DrawStretchPic( f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], i[8] );
+			break;
+		case VRR_PICGRAD:
+			re.DrawStretchPicGradient( f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], i[8], f + 9, i[13] );
+			break;
+		}
+	}
+}
+
+
+/*
 ====================
 CL_ShutdonwCGame
 
@@ -668,16 +780,35 @@ intptr_t CL_CgameSystemCalls( intptr_t *args ) {
 	case CG_R_REGISTERSHADERNOMIP:
 		return re.RegisterShaderNoMip( VMA( 1 ) );
 	case CG_R_CLEARSCENE:
+		VRR_Write( VRR_CLEAR, NULL, 0 );
 		re.ClearScene();
 		return 0;
 	case CG_R_ADDREFENTITYTOSCENE:
+		VRR_Write( VRR_ENT, VMA( 1 ), sizeof( refEntity_t ) );
 		re.AddRefEntityToScene( VMA( 1 ) );
 		return 0;
 	case CG_R_ADDPOLYTOSCENE:
+		if ( args[2] > 0 ) {
+			int *d = VRR_Op( VRR_POLY, 8 + args[2] * sizeof( polyVert_t ) );
+			if ( d ) {
+				d[0] = args[1];
+				d[1] = args[2];
+				memcpy( d + 2, VMA( 3 ), args[2] * sizeof( polyVert_t ) );
+			}
+		}
 		re.AddPolyToScene( args[1], args[2], VMA( 3 ) );
 		return 0;
 		// Ridah
 	case CG_R_ADDPOLYSTOSCENE:
+		if ( args[2] > 0 && args[4] > 0 ) {
+			int *d = VRR_Op( VRR_POLYS, 12 + args[2] * args[4] * sizeof( polyVert_t ) );
+			if ( d ) {
+				d[0] = args[1];
+				d[1] = args[2];
+				d[2] = args[4];
+				memcpy( d + 3, VMA( 3 ), args[2] * args[4] * sizeof( polyVert_t ) );
+			}
+		}
 		re.AddPolysToScene( args[1], args[2], VMA( 3 ), args[4] );
 		return 0;
 	case CG_RB_ZOMBIEFXADDNEWHIT:
@@ -687,27 +818,79 @@ intptr_t CL_CgameSystemCalls( intptr_t *args ) {
 //	case CG_R_LIGHTFORPOINT:
 //		return re.LightForPoint( VMA(1), VMA(2), VMA(3), VMA(4) );
 	case CG_R_ADDLIGHTTOSCENE:
+		{
+			float *d = VRR_Op( VRR_LIGHT, 8 * 4 );
+			if ( d ) {
+				VectorCopy( (float *)VMA( 1 ), d );
+				d[3] = VMF( 2 ); d[4] = VMF( 3 ); d[5] = VMF( 4 ); d[6] = VMF( 5 );
+				( (int *)d )[7] = args[6];
+			}
+		}
 		re.AddLightToScene( VMA( 1 ), VMF( 2 ), VMF( 3 ), VMF( 4 ), VMF( 5 ), args[6] );
 		return 0;
 //	case CG_R_ADDADDITIVELIGHTTOSCENE:
 //		re.AddAdditiveLightToScene( VMA(1), VMF(2), VMF(3), VMF(4), VMF(5) );
 //		return 0;
 	case CG_R_ADDCORONATOSCENE:
+		{
+			float *d = VRR_Op( VRR_CORONA, 9 * 4 );
+			if ( d ) {
+				VectorCopy( (float *)VMA( 1 ), d );
+				d[3] = VMF( 2 ); d[4] = VMF( 3 ); d[5] = VMF( 4 ); d[6] = VMF( 5 );
+				( (int *)d )[7] = args[6];
+				( (int *)d )[8] = args[7];
+			}
+		}
 		re.AddCoronaToScene( VMA( 1 ), VMF( 2 ), VMF( 3 ), VMF( 4 ), VMF( 5 ), args[6], args[7] );
 		return 0;
 	case CG_R_SETFOG:
+		{
+			int *d = VRR_Op( VRR_FOG, 7 * 4 );
+			if ( d ) {
+				d[0] = args[1]; d[1] = args[2]; d[2] = args[3];
+				( (float *)d )[3] = VMF( 4 ); ( (float *)d )[4] = VMF( 5 ); ( (float *)d )[5] = VMF( 6 ); ( (float *)d )[6] = VMF( 7 );
+			}
+		}
 		re.SetFog( args[1], args[2], args[3], VMF( 4 ), VMF( 5 ), VMF( 6 ), VMF( 7 ) );
 		return 0;
 	case CG_R_RENDERSCENE:
+		VRR_Write( VRR_SCENE, VMA( 1 ), sizeof( refdef_t ) );
 		re.RenderScene( VMA( 1 ) );
 		return 0;
 	case CG_R_SETCOLOR:
+		if ( VMA( 1 ) ) {
+			VRR_Write( VRR_COLOR, VMA( 1 ), 4 * sizeof( float ) );
+		} else {
+			VRR_Write( VRR_COLORNULL, NULL, 0 );
+		}
 		re.SetColor( VMA( 1 ) );
 		return 0;
 	case CG_R_DRAWSTRETCHPIC:
+		{
+			float *d = VRR_Op( VRR_PIC, 9 * 4 );
+			int k;
+			if ( d ) {
+				for ( k = 0; k < 8; k++ ) {
+					d[k] = VMF( k + 1 );
+				}
+				( (int *)d )[8] = args[9];
+			}
+		}
 		re.DrawStretchPic( VMF( 1 ), VMF( 2 ), VMF( 3 ), VMF( 4 ), VMF( 5 ), VMF( 6 ), VMF( 7 ), VMF( 8 ), args[9] );
 		return 0;
 	case CG_R_DRAWSTRETCHPIC_GRADIENT:
+		{
+			float *d = VRR_Op( VRR_PICGRAD, 14 * 4 );
+			int k;
+			if ( d ) {
+				for ( k = 0; k < 8; k++ ) {
+					d[k] = VMF( k + 1 );
+				}
+				( (int *)d )[8] = args[9];
+				memcpy( d + 9, VMA( 10 ), 4 * sizeof( float ) );
+				( (int *)d )[13] = args[11];
+			}
+		}
 		re.DrawStretchPicGradient( VMF( 1 ), VMF( 2 ), VMF( 3 ), VMF( 4 ), VMF( 5 ), VMF( 6 ), VMF( 7 ), VMF( 8 ), args[9], VMA( 10 ), args[11] );
 		return 0;
 	case CG_R_MODELBOUNDS:
@@ -919,9 +1102,16 @@ intptr_t CL_CgameSystemCalls( intptr_t *args ) {
 	case CG_R_GETSKELETON:     // RealRTCW-VR
 		return re.GetSkeleton( VMA( 1 ), args[2], VMA( 3 ), VMA( 4 ), VMA( 5 ), VMA( 6 ) );
 	case CG_R_VR_BEGINSCOPE:
-		return re.VR_BeginScope();
+		{
+			int size = re.VR_BeginScope();
+			if ( size > 0 && vrRec.state == 1 ) {
+				vrRec.skip = 1;     // (the scope's picture: drawn once, not for each eye)
+			}
+			return size;
+		}
 	case CG_R_VR_ENDSCOPE:
 		re.VR_EndScope();
+		vrRec.skip = 0;
 		return 0;
 	case CG_R_REGISTERSMARTSKIN:
 		return re.RegisterSmartSkin(VMA(1), VMA(2), args[3]);
@@ -1115,12 +1305,40 @@ qboolean CL_GameCommand( void ) {
 
 
 
+
 /*
 =====================
 CL_CGameRendering
 =====================
 */
 void CL_CGameRendering( stereoFrame_t stereo ) {
+	// RealRTCW-VR: the right eye sees the scene the cgame built for the left one
+	if ( com_vr.pass == VR_PASS_EYE ) {
+		if ( !vr_eyeReplay ) {
+#ifdef __ANDROID__
+			vr_eyeReplay = Cvar_Get( "vr_eyeReplay", "1", CVAR_ARCHIVE );
+#else
+			vr_eyeReplay = Cvar_Get( "vr_eyeReplay", "0", CVAR_ARCHIVE );     // (tried on the Quest first)
+#endif
+		}
+		if ( com_vr.eye == 1 && vrRec.state == 2 && vrRec.frame == cls.framecount && vr_eyeReplay->integer ) {
+			VRR_Replay();
+			vrRec.state = 0;
+			return;
+		}
+		if ( com_vr.eye == 0 && vr_eyeReplay->integer ) {
+			vrRec.state = 1;
+			vrRec.used = 0;
+			vrRec.skip = 0;
+			vrRec.failed = qfalse;
+			VM_Call( cgvm, CG_DRAW_ACTIVE_FRAME, cl.serverTime, stereo, clc.demoplaying );
+			VM_Debug( 0 );
+			vrRec.state = vrRec.failed || vrRec.skip ? 0 : 2;
+			vrRec.frame = cls.framecount;
+			return;
+		}
+	}
+	vrRec.state = 0;
 	VM_Call( cgvm, CG_DRAW_ACTIVE_FRAME, cl.serverTime, stereo, clc.demoplaying );
 	VM_Debug( 0 );
 }
