@@ -160,6 +160,7 @@ void        HRP_RagdollSupport( int rd, float upright, float lift, float maxDrif
 void        HRP_RagdollScaleVelocity( int rd, float k );
 void        HRP_RagdollGravity( int rd, float k );         // gravity (and drag) on it times k
 void        HRP_RagdollLegPush( int rd, int footL, int footR, float shareL, float shareR );     // planted legs carry his weight
+void        HRP_RagdollArmPush( int rd, int from, int handL, int handR, float shareL, float shareR );   // hands on the floor carry some of it (from: the part pushed up)
 void        HRP_RagdollPin( int rd, const float *pos, const float *axis, float omega );   // torso sprung to a pose, weight carried
 void        HRP_RagdollTone( int rd, const float *hz, const float *torque );     // per part drive stiffness (0 or NULL: by depth)
 void        HRP_RagdollCatch( int rd, float z, float slack, float tiltDeg );     // a net under a staggering man: free within slack/tilt
@@ -339,10 +340,26 @@ typedef struct hrBody_s {
 	int         aimOn;
 	float       aimPoint[3];            // library space
 	int         recoilTime;
+	// catching his fall (HR_SetCatchFall)
+	int         cfFall;                 // the euPhaseStart of the fall these are for
+	int         cfNext;                 // when to look ahead again
+	int         cfHas;                  // a surface ahead: cfPoint, cfNormal, reached at cfHitAt
+	float       cfPoint[3], cfNormal[3];
+	int         cfHitAt;
+	float       cfPrev[3], cfVel[3];    // the chest last frame, and how fast it moves
+	int         cfPrevTime;
+	int         cfReach;                // the hands have gone out for it
+	int         cfTouch[2];             // when each hand landed (0: not yet), and where (the wrist)
+	float       cfPlant[2][3];
+	int         cfPush;                 // his hands are carrying some of his weight (HRP_RagdollArmPush)
 } hrBody_t;
 
 void        HR_SetHost( const hrHost_t *host );
 void        HR_SetOptions( const hrOptions_t *options );
+// falling, he looks where he will land, reaches his free hands for it shortly before, and
+// takes the landing on his arms, elbows giving, head turned away (alive and knocked down he
+// holds himself up a moment; dying his arms buckle). 0 (the default): the fixed hands-out pose.
+void        HR_SetCatchFall( int on );
 void        HR_SetTime( int ms );           // the game's clock, before each frame's calls
 int         HR_NumActive( void );           // bodies whose muscles are working
 

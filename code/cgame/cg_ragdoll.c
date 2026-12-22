@@ -196,6 +196,7 @@ static vmCvar_t vr_activeRagdolls;
 static vmCvar_t vr_activeStrength;
 static vmCvar_t vr_realWeights;
 static vmCvar_t vr_activeEuphoria;
+static vmCvar_t vr_ragCatchFall;      // falling, they catch themselves on their hands (0: the fixed hands-out pose)
 static vmCvar_t vr_activeHits;
 
 static void RD_GuAnimInit( void );
@@ -225,6 +226,7 @@ static void RD_Sync( void ) {
 	trap_Cvar_Update( &vr_activeRagdolls );
 	trap_Cvar_Update( &vr_activeEuphoria );
 	trap_Cvar_Update( &vr_activeStrength );
+	trap_Cvar_Update( &vr_ragCatchFall );
 	o.gravity = vr_ragdollGravity.value;
 	o.active = vr_activeRagdolls.integer != 0;
 	o.euphoria = vr_activeEuphoria.integer != 0;
@@ -232,6 +234,7 @@ static void RD_Sync( void ) {
 	o.maxActive = RD_MAX_ACTIVE;
 	o.debug = ( vr_ragdolls.integer > 1 ? 1 : 0 ) | ( CG_VRLogOn() ? 2 : 0 );
 	HR_SetOptions( &o );
+	HR_SetCatchFall( vr_ragCatchFall.integer != 0 );
 	HR_SetTime( cg.time );
 }
 
@@ -307,6 +310,7 @@ void CG_Ragdoll_Init( void ) {
 	trap_Cvar_Register( &vr_realWeights, "vr_realWeights", "1", CVAR_ARCHIVE );
 #endif
 	trap_Cvar_Register( &vr_activeEuphoria, "vr_activeEuphoria", "1", CVAR_ARCHIVE );
+	trap_Cvar_Register( &vr_ragCatchFall, "vr_ragCatchFall", "1", CVAR_ARCHIVE );
 	trap_Cvar_Register( &vr_activeHits, "vr_activeHits", "1", CVAR_ARCHIVE );
 	RD_GuAnimInit();
 	{

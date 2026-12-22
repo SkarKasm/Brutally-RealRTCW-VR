@@ -24,6 +24,9 @@ Copyright (C) 2026 RealRTCW-VR contributors. GPL v3 or later (see hitreact.h).
 //
 //   hr_demo [inches|metres|inches-yup|metres-zup] [timeline.txt] [frames.csv]
 //
+// HR_CATCHFALL=1 in the environment: the men catch their falls (HR_SetCatchFall).
+// HR_DEMO_BACK=1: every shot comes from in front of them, so they go over backwards.
+//
 // inches: Z up, 1 unit an inch (Quake-engine games). metres: Y up, 1 unit a metre (Renegade,
 // Unity, most physics engines); the same scene, converted on the way in and out. The two runs
 // should tell the same story. frames.csv gets every point of every man each frame, in inches
@@ -44,6 +47,7 @@ Copyright (C) 2026 RealRTCW-VR contributors. GPL v3 or later (see hitreact.h).
 #define KILL_PUSH       110.0f      // a dying man falls away from his killer this fast (inches/s)
 
 static float hostScale = 1;         // host units per inch
+static float shotDir = 1;           // +1 shots from behind the row (-X), -1 from in front
 static int hostYUp;
 
 // the scene is written in inches, Z up; these put it into the host's space and back
@@ -129,7 +133,7 @@ static const float standing[HR_P_COUNT][3] = {
 
 // killed: a push away from the shooter (at -X); the living get none
 static void Build( man_t *m, int killed ) {
-	float pts[HR_P_COUNT][3], o[3], p[3], push[3] = { KILL_PUSH, 0, 0 }, hpush[3];
+	float pts[HR_P_COUNT][3], o[3], p[3], push[3] = { KILL_PUSH * shotDir, 0, 0 }, hpush[3];
 	unsigned char has[HR_P_COUNT];
 	int k;
 
@@ -157,16 +161,16 @@ static void Build( man_t *m, int killed ) {
 static int Shoot( man_t *m, float height, float side, float speed, int killing ) {
 	float p[3], v[3], hp[3], hv[3];
 
-	p[0] = m->home[0] - 4;
+	p[0] = m->home[0] - 4 * shotDir;
 	p[1] = m->home[1] + side;
 	p[2] = m->home[2] + standing[HR_P_PELVIS][2] + height;
 	if ( m->built ) {
 		HR_GetPoint( &m->body, HR_P_PELVIS, hp );
 		FromHost( hp, hp );
-		p[0] = hp[0] - 4;       // (wherever he's staggered to)
+		p[0] = hp[0] - 4 * shotDir;     // (wherever he's staggered to)
 		p[1] = hp[1] + side;
 	}
-	v[0] = speed;
+	v[0] = speed * shotDir;
 	v[1] = v[2] = 0;
 	ToHost( p, hp );
 	ToHost( v, hv );
@@ -241,6 +245,12 @@ int main( int argc, char **argv ) {
 		return 1;
 	}
 	HR_SetHostSpace( hostScale, hostYUp );
+	if ( getenv( "HR_CATCHFALL" ) && atoi( getenv( "HR_CATCHFALL" ) ) ) {
+		HR_SetCatchFall( 1 );
+	}
+	if ( getenv( "HR_DEMO_BACK" ) && atoi( getenv( "HR_DEMO_BACK" ) ) ) {
+		shotDir = -1;
+	}
 
 	if ( !HRP_Init( HostPrint ) ) {
 		fprintf( stderr, "no physics\n" );

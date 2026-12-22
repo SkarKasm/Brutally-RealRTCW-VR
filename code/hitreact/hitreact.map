@@ -22,6 +22,7 @@
 		HRP_RagdollGrab;
 		HRP_RagdollGrabMove;
 		HRP_RagdollGravity;
+		HRP_RagdollArmPush;
 		HRP_RagdollLegPush;
 		HRP_RagdollMove;
 		HRP_RagdollPin;
@@ -83,6 +84,7 @@
 		HR_SegmentParent;
 		HR_SetHost;
 		HR_SetHostSpace;
+		HR_SetCatchFall;
 		HR_SetOptions;
 		HR_SetTime;
 		HR_Settle;

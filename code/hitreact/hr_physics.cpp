@@ -160,6 +160,8 @@ struct Ragdoll {
 	float               pinW;                       // HRP_RagdollPin: spring rate (rad/s), 0 none
 	int                 legFoot[2];                 // HRP_RagdollLegPush: the feet (-1 none)
 	float               legShare[2];                // and the share of his weight each leg pushes up
+	int                 armFrom, armHand[2];        // HRP_RagdollArmPush: the part pushed up, the hands (-1 none)
+	float               armShare[2];                // and the share of his weight each arm pushes up
 	Vec3                pinPos;
 	Quat                pinRot;
 	float               tqScale[HRP_MAX_PARTS];    // hrpPart_t.torqueScale
@@ -699,6 +701,8 @@ int HRP_CreateRagdoll( const hrpPart_t *parts, int numParts, const unsigned char
 	rd->supUpright = rd->supLift = rd->supDrift = 0;
 	rd->legFoot[0] = rd->legFoot[1] = -1;
 	rd->legShare[0] = rd->legShare[1] = 0;
+	rd->armFrom = rd->armHand[0] = rd->armHand[1] = -1;
+	rd->armShare[0] = rd->armShare[1] = 0;
 	rd->supUp = Vec3::sAxisZ();
 	rd->pinW = 0;
 	rd->catchZ = 0;
@@ -1178,6 +1182,27 @@ void HRP_RagdollLegPush( int h, int footL, int footR, float shareL, float shareR
 	rd->legShare[1] = shareR > 0 ? shareR : 0;
 }
 
+/*
+=================
+HRP_RagdollArmPush
+
+a hand on the floor carries part of his weight: the part from (his chest) pushed up along the
+arm, the hand down into the floor, as a leg does (HRP_RagdollLegPush). hand -1 or share 0: not
+=================
+*/
+void HRP_RagdollArmPush( int h, int from, int handL, int handR, float shareL, float shareR ) {
+	Ragdoll *rd = GetRagdoll( h );
+
+	if ( !rd ) {
+		return;
+	}
+	rd->armFrom = from >= 0 && from < rd->numParts ? from : -1;
+	rd->armHand[0] = handL >= 0 && handL < rd->numParts ? handL : -1;
+	rd->armHand[1] = handR >= 0 && handR < rd->numParts ? handR : -1;
+	rd->armShare[0] = shareL > 0 ? shareL : 0;
+	rd->armShare[1] = shareR > 0 ? shareR : 0;
+}
+
 void HRP_RagdollGravity( int h, float k ) {
 	Ragdoll *rd = GetRagdoll( h );
 	int i;
@@ -1401,6 +1426,31 @@ void HRP_Step( float seconds, float gravity ) {
 			BI().AddForce( hb, push, EActivation::Activate );
 			BI().AddForce( fb, -push, EActivation::Activate );
 		}
+		for ( int k = 0; k < 2 && rd.armFrom >= 0; k++ ) {
+			// HRP_RagdollArmPush: his chest pushed up off a hand on the floor, the hand down into it
+			int f = rd.armHand[k];
+			if ( f < 0 || rd.armShare[k] <= 0 ) {
+				continue;
+			}
+			BodyID hb = rd.body[rd.armFrom], fb = rd.body[f];
+			Vec3 along = Vec3( BI().GetCenterOfMassPosition( hb ) - BI().GetCenterOfMassPosition( fb ) );
+			float len = along.Length();
+			if ( len < 1e-3f ) {
+				continue;
+			}
+			along /= len;
+			float gk = 1.0f;
+			{
+				BodyLockRead lock( w.system->GetBodyLockInterfaceNoLock(), hb );
+				if ( lock.Succeeded() && lock.GetBody().GetMotionPropertiesUnchecked() ) {
+					gk = lock.GetBody().GetMotionPropertiesUnchecked()->GetGravityFactor();
+				}
+			}
+			float up = along.GetZ() > 0.5f ? along.GetZ() : 0.5f;
+			Vec3 push = along * ( rd.armShare[k] * rd.totalMass * gravity * PHYS_SCALE * gk / up );
+			BI().AddForce( hb, push, EActivation::Activate );
+			BI().AddForce( fb, -push, EActivation::Activate );
+		}
 		if ( rd.pinW > 0 ) {
 			// HRP_RagdollPin: a damped spring on the torso, his whole weight carried (the
 			// spring, not a lift, holds him: the feet pushing on the floor can't launch him)
@@ -1565,6 +1615,7 @@ void HRP_RagdollDrive( int rd, const float *axis, const float *strength, float b
 void HRP_RagdollScaleVelocity( int rd, float k ) { (void)rd; (void)k; }
 void HRP_RagdollGravity( int rd, float k ) { (void)rd; (void)k; }
 void HRP_RagdollLegPush( int rd, int footL, int footR, float shareL, float shareR ) { (void)rd; (void)footL; (void)footR; (void)shareL; (void)shareR; }
+void HRP_RagdollArmPush( int rd, int from, int handL, int handR, float shareL, float shareR ) { (void)rd; (void)from; (void)handL; (void)handR; (void)shareL; (void)shareR; }
 void HRP_RagdollPin( int rd, const float *pos, const float *axis, float omega ) { (void)rd; (void)pos; (void)axis; (void)omega; }
 void HRP_RagdollSupport( int rd, float upright, float lift, float maxDrift, const float *up ) { (void)rd; (void)upright; (void)lift; (void)maxDrift; (void)up; }
 void HRP_RagdollCatch( int rd, float z, float slack, float tiltDeg ) { (void)rd; (void)z; (void)slack; (void)tiltDeg; }

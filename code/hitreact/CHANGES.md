@@ -1,5 +1,25 @@
 # HitReact changes
 
+## 2026-12-22 (catching the fall)
+
+New, off unless the host turns it on (HR_SetCatchFall; RTCW: vr_ragCatchFall, default 1):
+- **Catch-fall.** While a body is going down (HR_EU_FALL), it looks 0.4 s ahead along its
+  chest's path (speed and gravity) every 33 ms, in three short traces, and finds the surface's
+  slant from two more beside the one that hit. From 0.3 s before the chest gets there, the free
+  arms (not clutching, not shot, not cut off) reach for it, each hand under its shoulder, a
+  little ahead and out, elbows back and out; until then the startle flail goes on (the fixed
+  clock-driven "hands out" pose is still used when nothing is found by 600 ms, and for the
+  dying going over backwards). A hand within 3 in of the surface, or reaching when he lands,
+  is planted there: the arm holds stiff for 60 ms, then gives over 150 ms. Alive (knocked
+  down), the arms stay firm and carry part of his weight for 450 ms before he lies down;
+  dying, they buckle and let go sooner. The head tucks and turns to one side. A planted hand
+  keeps clutching off for up to 0.8 s.
+- HRP_RagdollArmPush: a hand on the floor carries a share of his weight, pushing his chest up
+  along the arm as HRP_RagdollLegPush does for the legs.
+- hr_demo: HR_CATCHFALL=1 turns it on, HR_DEMO_BACK=1 shoots the row from in front.
+
+With it off, hr_demo's timelines and frames are byte-identical to before (both host spaces).
+
 ## 2026-11-11b (review fixes)
 
 Behaviour:

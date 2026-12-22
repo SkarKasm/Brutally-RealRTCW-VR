@@ -300,6 +300,12 @@ void HR_SetTime( int ms ) {
 	hrTime = ms;
 }
 
+static int hrCatchFall;
+
+void HR_SetCatchFall( int on ) {
+	hrCatchFall = on != 0;
+}
+
 #if defined( __MINGW32__ )
 static void HR_Print( const char *fmt, ... ) __attribute__( ( format( gnu_printf, 1, 2 ) ) );
 #elif defined( __GNUC__ )
@@ -1020,6 +1026,186 @@ static void RD_EuReach( hrBody_t *rd, vec3_t Q[][3], vec3_t R[3], int upperSeg, 
 	RD_EuLimbTo( rd, Q, R, upperSeg, u, f );
 }
 
+// RD_EuReach's arm, as the two directions RD_EuLimbTo takes: u shoulder to elbow, f elbow to wrist
+static void RD_ReachDirs( hrBody_t *rd, int shoulder, const vec3_t w, const vec3_t pole, vec3_t u, vec3_t f ) {
+	float a = Distance( rd->p0[shoulder], rd->p0[shoulder + 1] ), b = Distance( rd->p0[shoulder + 1], rd->p0[shoulder + 2] );
+	float c, ca, sa;
+	vec3_t dir, pp, e;
+
+	VectorSubtract( w, rd->p[shoulder], dir );
+	c = VectorNormalize( dir );
+	if ( c > a + b - 0.5f ) {
+		c = a + b - 0.5f;
+	}
+	if ( c < fabs( a - b ) + 1.0f ) {
+		c = fabs( a - b ) + 1.0f;
+	}
+	ca = ( a * a + c * c - b * b ) / ( 2 * a * c );
+	ca = ca > 1 ? 1 : ( ca < -1 ? -1 : ca );
+	sa = sqrt( 1 - ca * ca );
+	VectorMA( pole, -DotProduct( pole, dir ), dir, pp );
+	if ( VectorNormalize( pp ) < 1e-3f ) {
+		PerpendicularVector( pp, dir );
+	}
+	VectorScale( dir, a * ca, e );
+	VectorMA( e, a * sa, pp, e );
+	VectorCopy( e, u );
+	VectorNormalize( u );
+	VectorScale( dir, c, f );
+	VectorSubtract( f, e, f );
+	VectorNormalize( f );
+}
+
+/*
+==============================================================================
+
+Catching the fall (HR_SetCatchFall). Falling, he looks a little ahead along his chest's path
+(where it's going and gravity) for what he'll land on. Shortly before he gets there his free
+hands go out for it, shoulder width apart and a little short of where his chest lands, elbows
+back and out; when a hand touches, the arm holds a moment and then gives at the elbow, so his
+arms take the landing and he doesn't hit face first (his head turns away). Alive and knocked
+down, his arms are firm and he holds himself up a moment before he lies down; dying, they
+buckle sooner and further. Going over backwards, the living put their hands down behind them.
+Short traces only, for the few bodies falling, a few times a second.
+
+==============================================================================
+*/
+
+#define RD_CF_AHEAD         0.4f        // look this far ahead (s)
+#define RD_CF_LOOK_MS       33          // that often
+#define RD_CF_REACH         0.3f        // the hands go out this long before he lands (s)
+#define RD_CF_LEAD          8.0f        // the front of his chest, ahead of its middle
+#define RD_CF_TOUCH         3.0f        // a wrist this near the surface has landed
+#define RD_CF_STIFF_MS      60.0f       // landed: the arm holds this long, then gives
+#define RD_CF_GIVE_MS       150.0f      //  over this long
+
+// the chest's speed, from where it was last frame
+static void RD_CfTrack( hrBody_t *rd ) {
+	int pt = rd->hasPoint[HR_P_CHEST] ? HR_P_CHEST : HR_P_NECK, k;
+
+	if ( rd->cfPrevTime && hrTime > rd->cfPrevTime ) {
+		float dt = ( hrTime - rd->cfPrevTime ) * 0.001f;
+		for ( k = 0; k < 3; k++ ) {
+			float v = ( rd->p[pt][k] - rd->cfPrev[k] ) / dt;
+			rd->cfVel[k] = rd->cfVel[k] == 0 ? v : rd->cfVel[k] + ( v - rd->cfVel[k] ) * 0.5f;
+		}
+	}
+	VectorCopy( rd->p[pt], rd->cfPrev );
+	rd->cfPrevTime = hrTime;
+}
+
+// where he'll land: along the chest's path for RD_CF_AHEAD, in three pieces; the surface's
+// slant from two more lines beside the one that hit
+static void RD_CfLook( hrBody_t *rd ) {
+	int pt = rd->hasPoint[HR_P_CHEST] ? HR_P_CHEST : HR_P_NECK, i, k;
+	float dt = RD_CF_AHEAD / 3, g = hrGravity * ( rd->gravK > 0 ? rd->gravK : 1 );
+	vec3_t c, a, b, d, lead;
+	hrTrace_t tr;
+
+	VectorCopy( rd->cfVel, lead );
+	lead[2] -= g * 0.2f;
+	if ( VectorNormalize( lead ) < 1e-3f ) {
+		VectorSet( lead, 0, 0, -1 );
+	}
+	VectorMA( rd->p[pt], RD_CF_LEAD, lead, c );
+	VectorCopy( c, a );
+	for ( i = 1; i <= 3; i++ ) {
+		float t1 = i * dt;
+		for ( k = 0; k < 3; k++ ) {
+			b[k] = c[k] + rd->cfVel[k] * t1;
+		}
+		b[2] -= 0.5f * g * t1 * t1;
+		HR_TraceLine( rd, &tr, a, b );
+		if ( tr.startsolid ) {
+			break;      // (already in it: keep what he had)
+		}
+		if ( tr.fraction < 1.0f ) {
+			vec3_t e1, e2, h[2], n;
+			int got = 0;
+			VectorSubtract( b, a, d );
+			VectorNormalize( d );
+			PerpendicularVector( e1, d );
+			CrossProduct( d, e1, e2 );
+			for ( k = 0; k < 2; k++ ) {
+				vec3_t s, e;
+				hrTrace_t t2;
+				VectorMA( a, 6.0f, k ? e2 : e1, s );
+				VectorSubtract( b, a, e );
+				VectorMA( s, 1.5f, e, e );
+				HR_TraceLine( rd, &t2, s, e );
+				if ( !t2.startsolid && t2.fraction < 1.0f ) {
+					VectorCopy( t2.endpos, h[k] );
+					got++;
+				}
+			}
+			n[0] = n[1] = n[2] = 0;
+			if ( got == 2 ) {
+				vec3_t p1, p2;
+				VectorSubtract( h[0], tr.endpos, p1 );
+				VectorSubtract( h[1], tr.endpos, p2 );
+				CrossProduct( p1, p2, n );
+				if ( VectorNormalize( n ) > 1e-3f && DotProduct( n, d ) > 0 ) {
+					VectorNegate( n, n );
+				}
+			}
+			if ( VectorLength( n ) < 0.5f || DotProduct( n, d ) > -0.1f ) {
+				VectorNegate( d, n );       // (couldn't tell: square to the way he's going)
+			}
+			VectorCopy( tr.endpos, rd->cfPoint );
+			VectorCopy( n, rd->cfNormal );
+			rd->cfHitAt = hrTime + (int)( 1000.0f * ( ( i - 1 ) * dt + tr.fraction * dt ) );
+			rd->cfHas = qtrue;
+			return;
+		}
+		VectorCopy( b, a );
+	}
+	if ( !rd->cfReach && !( tr.startsolid && rd->cfHas ) ) {
+		rd->cfHas = qfalse;     // nothing within reach yet (once reaching, he keeps his spot)
+	}
+}
+
+// where a hand goes on that surface: forwards or sideways, beside where his chest lands, a
+// little short of it; backwards (alive), down behind him beside his hips
+static void RD_CfSpot( hrBody_t *rd, int side, qboolean back, const vec3_t L, vec3_t w, vec3_t pole ) {
+	vec3_t N, lat, gp, pel, sp;
+	float sgn = side ? -1 : 1, dd;
+
+	VectorCopy( rd->cfNormal, N );
+	VectorMA( L, -DotProduct( L, N ), N, lat );
+	if ( VectorNormalize( lat ) < 1e-3f ) {
+		PerpendicularVector( lat, N );
+	}
+	VectorMA( rd->euFall, -DotProduct( rd->euFall, N ), N, gp );
+	if ( VectorNormalize( gp ) < 1e-3f ) {
+		CrossProduct( lat, N, gp );
+	}
+	if ( back ) {
+		dd = DotProduct( rd->p[HR_P_PELVIS], N ) - DotProduct( rd->cfPoint, N );
+		VectorMA( rd->p[HR_P_PELVIS], -dd, N, pel );
+		VectorSubtract( rd->cfPoint, pel, sp );
+		VectorMA( pel, 0.45f, sp, sp );
+		VectorMA( sp, 9.0f * sgn, lat, sp );
+		RD_Norm3( 0.5f, gp, 0.8f * sgn, lat, 0, N, pole );      // elbows back and out
+	} else {
+		// under his shoulder as it comes down (a straight arm takes his weight best), a little
+		// ahead of it and out, and never past where his chest lands
+		int sh = side ? HR_P_RSHOULDER : HR_P_LSHOULDER;
+		float tl = ( rd->cfHitAt - hrTime ) * 0.001f, ahead, most;
+		tl = tl < 0 ? 0 : tl;
+		dd = DotProduct( rd->p[sh], N ) - DotProduct( rd->cfPoint, N );
+		VectorMA( rd->p[sh], -dd, N, sp );
+		ahead = 3.0f + 0.5f * DotProduct( rd->cfVel, gp ) * tl;
+		VectorSubtract( rd->cfPoint, sp, pel );
+		most = DotProduct( pel, gp ) - 2.0f;
+		ahead = ahead > most ? most : ahead;
+		ahead = ahead < 0 ? 0 : ahead > 12 ? 12 : ahead;
+		VectorMA( sp, ahead, gp, sp );
+		VectorMA( sp, 2.0f * sgn, lat, sp );
+		RD_Norm3( -0.6f, gp, 0.8f * sgn, lat, 0.3f, N, pole );  // elbows back and out
+	}
+	VectorMA( sp, 2.0f, N, w );     // (the wrist just off it, the palm down)
+}
+
 /*
 =================
 RD_EuStart
@@ -1291,7 +1477,10 @@ static void RD_EuFrame( hrBody_t *rd, const vec3_t origin, qboolean grabbed, flo
 	int j, side, clutch = 0, hurtLeg = rd->euHurtLimb == 3 ? 0 : rd->euHurtLimb == 4 ? 1 : -1;
 	qboolean wound = rd->euWoundPart >= 0, balanced = qfalse;
 	vec3_t footAt[2];
+	qboolean cfOn = hrCatchFall && !grabbed, cfClock = qtrue;
+	float cfK = 0, cfW[2] = { 0, 0 }, cfS[2] = { 0, 0 }, cfShare[2] = { 0, 0 };
 
+	VectorClear( W );               // (only read with a wound, which sets it)
 	RD_TorsoFrame( rd->p, tf );     // up, left, back
 	t = hrTime - rd->euPhaseStart;
 	{
@@ -1367,6 +1556,21 @@ static void RD_EuFrame( hrBody_t *rd, const vec3_t origin, qboolean grabbed, flo
 		end[2] -= 20;
 		HR_TraceLine( rd, &tr, rd->p[HR_P_NECK], end );
 		if ( t > RD_EU_FALL_MS || tr.fraction < 1.0f ) {
+			if ( cfOn && rd->cfFall == rd->euPhaseStart && rd->cfReach && rd->cfHas ) {
+				// down: a hand that went out for the floor and hasn't touched yet lands with him
+				for ( side = 0; side < 2; side++ ) {
+					int wr2 = side ? HR_P_RWRIST : HR_P_LWRIST;
+					float dd = DotProduct( rd->p[wr2], rd->cfNormal ) - DotProduct( rd->cfPoint, rd->cfNormal );
+					if ( ( rd->cfReach & ( 1 << side ) ) && !rd->cfTouch[side] && dd < 12.0f ) {
+						rd->cfTouch[side] = hrTime;
+						rd->cfReach |= 4 << side;       // (where it goes down: RD_CfPlant, below)
+						VectorMA( rd->p[wr2], -dd, rd->cfNormal, rd->cfPlant[side] );
+						if ( ( hrOpt.debug & 1 ) ) {
+							HR_Print( "ragdoll %d: %s hand down as he lands\n", rd->id, side ? "right" : "left" );
+						}
+					}
+				}
+			}
 			rd->eu = HR_EU_LYING;       // down
 			rd->euPhaseStart = hrTime;
 			t = 0;
@@ -1378,6 +1582,28 @@ static void RD_EuFrame( hrBody_t *rd, const vec3_t origin, qboolean grabbed, flo
 				rd->anchorOffset[0] = rd->anchorOffset[1] = 0;
 			}
 		}
+	}
+	if ( cfOn && rd->eu == HR_EU_FALL ) {
+		// catching the fall: where he'll land, and how near it he is
+		if ( rd->cfFall != rd->euPhaseStart ) {
+			rd->cfFall = rd->euPhaseStart;
+			rd->cfNext = rd->cfHas = rd->cfReach = rd->cfPrevTime = 0;
+			rd->cfTouch[0] = rd->cfTouch[1] = 0;
+			VectorClear( rd->cfVel );
+		}
+		RD_CfTrack( rd );
+		if ( !rd->cfNext ) {
+			rd->cfNext = hrTime + 1;        // (his speed first)
+		} else if ( hrTime >= rd->cfNext ) {
+			RD_CfLook( rd );
+			rd->cfNext = hrTime + RD_CF_LOOK_MS;
+		}
+		if ( rd->cfHas ) {
+			float tl = ( rd->cfHitAt - hrTime ) * 0.001f;
+			cfK = rd->cfReach ? 1.0f : ( RD_CF_REACH - tl ) / 0.1f;
+			cfK = cfK < 0 ? 0 : cfK > 1 ? 1 : cfK;
+		}
+		cfClock = !rd->cfHas && t > 600;   // (nothing in sight: the hands go out on the clock, as before)
 	}
 	if ( rd->eu == HR_EU_LYING && rd->downed ) {
 		fade = 0.6f;        // knocked down, alive: lies there hurting until he gets up
@@ -1711,7 +1937,8 @@ static void RD_EuFrame( hrBody_t *rd, const vec3_t origin, qboolean grabbed, flo
 			RD_EuLimbTo( rd, Q, R, upper, u, f );
 			continue;
 		}
-		if ( clutch & ( 1 << side ) ) {
+		if ( ( clutch & ( 1 << side ) ) &&
+			 !( cfOn && rd->eu == HR_EU_LYING && rd->cfTouch[side] && hrTime - rd->cfTouch[side] < 800 ) ) {     // (a hand that caught his fall stays down a moment first)
 			vec3_t w;
 			VectorCopy( W, w );
 			if ( clutch == 3 ) {
@@ -1752,6 +1979,9 @@ static void RD_EuFrame( hrBody_t *rd, const vec3_t origin, qboolean grabbed, flo
 				RD_Norm3( 1, su, 0.5f, U, 0.25f * n2, F, sf );
 			}
 			s = s * s * ( 3 - 2 * s );
+			if ( cfOn && !cfClock && ( DotProduct( G, F ) > -0.3f || rd->living ) ) {
+				s = 0;      // catching it: the startle until his hands go out for the floor (below)
+			}
 			RD_Norm3( 1 - s, su, s, bu, 0, U, u );
 			RD_Norm3( 1 - s, sf, s, bf, 0, U, f );
 		} else {
@@ -1761,11 +1991,88 @@ static void RD_EuFrame( hrBody_t *rd, const vec3_t origin, qboolean grabbed, flo
 			RD_Norm3( -0.3f - 0.3f * wr * aw, U, 0.7f - 0.6f * reach, F, ( 0.3f + 0.8f * reach ) * sgn, L, u );
 			RD_Norm3( 0.5f - 0.5f * reach, U, 0.4f - 0.2f * reach + 0.3f * wr * gasp, F, ( -0.6f + 1.0f * reach ) * sgn, L, f );
 		}
+		if ( cfOn && rd->eu != HR_EU_STAGGER && !hurtArm && !( off & ( 1 << ( side + 1 ) ) ) && RD_SegOk( rd, upper ) &&
+			 rd->hasPoint[sh] && rd->hasPoint[sh + 1] && rd->hasPoint[sh + 2] && rd->cfFall ) {
+			// catching his fall with this hand: reaching for the spot, then landed on it
+			qboolean back = DotProduct( rd->euFall, F ) <= -0.3f && rd->eu == HR_EU_FALL;
+			vec3_t cw, cp, cu, cf;
+			float w = 0, cs = 1.0f;
+			if ( rd->cfTouch[side] && ( rd->cfReach & ( 4 << side ) ) ) {
+				// just landed: the hand goes down where it touched, or, if that's well away from
+				// where it was reaching for (still on its way there), on that spot
+				vec3_t d2;
+				RD_CfSpot( rd, side, DotProduct( rd->euFall, F ) <= -0.3f && rd->eu == HR_EU_FALL, L, cw, cp );
+				VectorMA( cw, -2.0f, rd->cfNormal, cw );
+				VectorSubtract( cw, rd->cfPlant[side], d2 );
+				if ( VectorLength( d2 ) > 6.0f ) {
+					VectorCopy( cw, rd->cfPlant[side] );
+				}
+				rd->cfReach &= ~( 4 << side );
+			}
+			if ( rd->cfTouch[side] ) {
+				float h = hrTime - rd->cfTouch[side], hold = rd->living ? 450.0f : RD_CF_STIFF_MS + RD_CF_GIVE_MS;
+				float give = h < RD_CF_STIFF_MS ? 0 : h > RD_CF_STIFF_MS + RD_CF_GIVE_MS ? 1 : ( h - RD_CF_STIFF_MS ) / RD_CF_GIVE_MS;
+				w = h < hold ? 1.0f : 1.0f - ( h - hold ) / ( rd->living ? 300.0f : 200.0f );
+				// stiff at first, then the elbow gives: alive he holds himself up on them, dying they buckle
+				cs = rd->living ? 1.3f - 0.4f * give : 1.0f - 0.65f * give;
+				RD_CfSpot( rd, side, DotProduct( rd->euFall, F ) <= -0.3f, L, cw, cp );
+				VectorMA( rd->cfPlant[side], 2.0f, rd->cfNormal, cw );
+				{
+					// and while the hand is still on it, the arm carries some of his weight
+					float dd = DotProduct( rd->p[sh + 2], rd->cfNormal ) - DotProduct( rd->cfPlant[side], rd->cfNormal );
+					if ( dd < 6.0f && w > 0 ) {
+						cfShare[side] = ( rd->living ? 0.3f : 0.18f * ( 1.0f - give ) ) * ( w > 1 ? 1 : w );
+					}
+				}
+			} else if ( rd->eu == HR_EU_FALL && cfK > 0 && ( !back || rd->living ) ) {
+				int wr2 = sh + 2;
+				w = cfK;
+				RD_CfSpot( rd, side, back, L, cw, cp );
+				if ( !( rd->cfReach & ( 1 << side ) ) && ( hrOpt.debug & 1 ) ) {
+					HR_Print( "ragdoll %d: %s hand out to catch the fall\n", rd->id, side ? "right" : "left" );
+				}
+				rd->cfReach |= 1 << side;
+				if ( cfK > 0.5f ) {
+					float dd = DotProduct( rd->p[wr2], rd->cfNormal ) - DotProduct( rd->cfPoint, rd->cfNormal );
+					if ( dd < RD_CF_TOUCH ) {
+						rd->cfTouch[side] = hrTime;     // landed on it
+						rd->cfReach |= 4 << side;
+						VectorMA( rd->p[wr2], -dd, rd->cfNormal, rd->cfPlant[side] );
+						if ( ( hrOpt.debug & 1 ) ) {
+							HR_Print( "ragdoll %d: %s hand down\n", rd->id, side ? "right" : "left" );
+						}
+					}
+				}
+			}
+			if ( w > 0 ) {
+				w = w > 1 ? 1 : w;
+				RD_ReachDirs( rd, sh, cw, cp, cu, cf );
+				RD_Norm3( 1 - w, u, w, cu, 0, U, u );
+				RD_Norm3( 1 - w, f, w, cf, 0, U, f );
+				cfW[side] = w;
+				cfS[side] = cs;
+			}
+		}
 		RD_EuLimbTo( rd, Q, R, upper, u, f );
 	}
 
 	// the head: on his feet he looks at where he was just shot (an arm, his belly), held up
 	// by his neck, not lolling; tucked as he goes down
+	if ( cfOn ) {
+		int from = RD_SegOk( rd, HR_S_CHEST ) ? rd->segPart[HR_S_CHEST] : 0;
+		int hl = RD_SegOk( rd, HR_S_LHAND ) ? rd->segPart[HR_S_LHAND] : RD_SegOk( rd, HR_S_LFORE ) ? rd->segPart[HR_S_LFORE] : -1;
+		int hr = RD_SegOk( rd, HR_S_RHAND ) ? rd->segPart[HR_S_RHAND] : RD_SegOk( rd, HR_S_RFORE ) ? rd->segPart[HR_S_RFORE] : -1;
+		if ( cfShare[0] > 0 || cfShare[1] > 0 ) {
+			HRP_RagdollArmPush( rd->phys, from, hl, hr, cfShare[0] * scale, cfShare[1] * scale );
+			rd->cfPush = qtrue;
+		} else if ( rd->cfPush ) {
+			HRP_RagdollArmPush( rd->phys, -1, -1, -1, 0, 0 );
+			rd->cfPush = qfalse;
+		}
+	} else if ( rd->cfPush ) {
+		HRP_RagdollArmPush( rd->phys, -1, -1, -1, 0, 0 );
+		rd->cfPush = qfalse;
+	}
 	tuck = rd->eu == HR_EU_STAGGER ? 0.05f : rd->eu == HR_EU_FALL ? 0.45f : 0.3f;
 	if ( RD_SegOk( rd, HR_S_CHEST ) ) {
 		// the spine: hunched over a gut wound, rocked back by a chest shot then curling over
@@ -1797,6 +2104,14 @@ static void RD_EuFrame( hrBody_t *rd, const vec3_t origin, qboolean grabbed, flo
 		RD_MatMul( m, Q[rd->segPart[HR_S_CHEST]], Q[hp] );     // (the chest's, or with no chest the torso's)
 		if ( rd->eu == HR_EU_LYING && wr > 0 ) {
 			RD_AxisAngle( U, 0.55f * wr * ( sin( wts * 0.9f + wseed * 3.0f ) * 0.7f + sin( wts * 2.3f + wseed ) * 0.3f ), m );    // rolling side to side
+			RD_MatMul( m, Q[hp], Q[hp] );
+		}
+		if ( cfW[0] > 0 || cfW[1] > 0 ) {
+			// catching the fall: chin tucked and the face turned to one side, away from the floor
+			float hw = cfW[0] > cfW[1] ? cfW[0] : cfW[1];
+			RD_AxisAngle( L, 0.25f * hw, m );
+			RD_MatMul( m, Q[hp], Q[hp] );
+			RD_AxisAngle( tf[0], ( rd->id & 1 ? 0.7f : -0.7f ) * hw, m );
 			RD_MatMul( m, Q[hp], Q[hp] );
 		}
 		if ( rd->eu == HR_EU_STAGGER && wound && rd->euWoundPart != hp ) {
@@ -1847,6 +2162,11 @@ static void RD_EuFrame( hrBody_t *rd, const vec3_t origin, qboolean grabbed, flo
 			st = limb == rd->euHurtLimb && rd->eu != HR_EU_LYING ? legS * 0.35f : legS;
 		} else {
 			st = headS;
+		}
+		if ( ( limb == 1 || limb == 2 ) && cfW[limb - 1] > 0 ) {
+			st += ( cfS[limb - 1] - st ) * cfW[limb - 1];     // (catching his fall)
+		} else if ( limb == 0 && s == HR_S_HEAD && ( cfW[0] > 0 || cfW[1] > 0 ) && st < 0.8f ) {
+			st = 0.8f;      // (his head turned away)
 		}
 		if ( off & ( 1 << limb ) ) {
 			st = 0;
@@ -1904,6 +2224,15 @@ static void RD_EuFrame( hrBody_t *rd, const vec3_t origin, qboolean grabbed, flo
 			// reaching for the floor), not dropped like a dead man's
 			toneHz[j] = s == HR_S_LUPPER || s == HR_S_RUPPER ? 7.0f : 5.0f;
 			toneTq[j] = s == HR_S_LUPPER || s == HR_S_RUPPER ? 0.9f : 0.6f;
+			anyTone = qtrue;
+		}
+		if ( ( limb == 1 || limb == 2 ) && cfW[limb - 1] > 0 && !( off & ( 1 << limb ) ) ) {
+			// catching his fall: the arm firm enough to take his weight, as firm as he has left
+			float w = cfW[limb - 1], cs = cfS[limb - 1];
+			float hz = ( s == HR_S_LUPPER || s == HR_S_RUPPER ? 9.0f : s == HR_S_LFORE || s == HR_S_RFORE ? 7.0f : 4.0f ) * cs;
+			float tq = ( s == HR_S_LUPPER || s == HR_S_RUPPER ? 1.0f : s == HR_S_LFORE || s == HR_S_RFORE ? 0.8f : 0.5f ) * cs;
+			toneHz[j] += ( hz - toneHz[j] ) * w;
+			toneTq[j] += ( tq - toneTq[j] ) * w;
 			anyTone = qtrue;
 		}
 	}
@@ -2749,6 +3078,10 @@ int HR_Frame( hrBody_t *rd, const float *originHost, int grabbed, const float *g
 
 	if ( !rd->phys ) {
 		return qfalse;
+	}
+	if ( rd->cfPush && !( rd->active && !rd->getUpStart && ( rd->eu == HR_EU_FALL || rd->eu == HR_EU_LYING ) ) ) {
+		HRP_RagdollArmPush( rd->phys, -1, -1, -1, 0, 0 );     // (no longer catching his fall)
+		rd->cfPush = qfalse;
 	}
 	HR_PointToLib( originHost, origin );
 	if ( grabbed ) {

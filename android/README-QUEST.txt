@@ -1,4 +1,4 @@
-Brutally RealRTCW VR for standalone Quest 3 / 3S, version 0.18 (test build)
+Brutally RealRTCW VR for standalone Quest 3 / 3S, version 0.19 (test build)
 ===========================================================================
 
 The PC mod running on the headset itself, no PC or cable needed while you play.
@@ -16,6 +16,13 @@ If the game slows down in big fights, set Gore detail to Medium or Low in the la
 settings, or turn the hit reactions off with the extra console command
 +set vr_activeRagdolls 0
 or RealBlood's runs off with +set vr_bloodRuns 0
+
+New in 0.19:
+  - Men catch their falls. Going down, a man looks where he will land and, just before he
+    hits, puts his free hands out for the floor (or wall). His elbows give as he lands and
+    his head turns away. Knocked down alive, he holds himself up on his arms a moment before
+    he lies down; dying, his arms buckle. Going over backwards, the living put their hands
+    down behind them. To go back to the old fixed "hands out" fall:  +set vr_ragCatchFall 0
 
 New in 0.18:
   - Scopes work in the right eye too. With the shared scene (0.16) the right eye was shown
