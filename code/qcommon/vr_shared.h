@@ -74,6 +74,12 @@ the Free Software Foundation, either version 3 of the License, or
 // refEntity renderfx: draw its one sided shaders double sided (a voxel gored body, seen into)
 #define RF_VR_TWOSIDED  ( 1 << 17 )
 
+// vrShared_t.polyEye (cgame): which eye the polys it adds now are for, while the engine
+// writes this eye's scene down for the other eye as well (vr_eyeReplay, cl_cgame.c)
+#define VR_POLYEYE_BOTH     0   // the same for both eyes (written down, drawn now)
+#define VR_POLYEYE_THIS     1   // this eye only (drawn now, not written down)
+#define VR_POLYEYE_OTHER    2   // the other eye only (written down, not drawn now)
+
 // refEntity_t.vrBendMagic: vrBend holds an elbow bend for the arm surfaces
 #define VR_BEND_MAGIC   0x56524231
 
@@ -182,6 +188,14 @@ typedef struct vrShared_s {
 	int     teleportValid;      // where the arc lands is somewhere to stand
 	vec3_t  teleportDelta;      // from the player's origin to there (world, game units)
 	float   yawOffset;          // play space yaw -> world yaw
+
+	//
+	// one scene for both eyes (vr_eyeReplay, cl_cgame.c): what differs between the eyes
+	// (a scope's eyepiece, the binoculars, the vignette) is drawn for each eye on the first
+	//
+	int     sceneShared;        // engine: this eye's scene is written down for the other eye too
+	vec3_t  otherEyeOffset;     // engine: the other eye's eyeOffset (VR_PASS_EYE)
+	int     polyEye;            // cgame: VR_POLYEYE_*, for the polys it adds now
 } vrShared_t;
 
 #endif // __VR_SHARED_H__

@@ -3281,6 +3281,7 @@ qboolean CL_VR_RenderFrame( void ) {
 		}
 		re.VR_SetEye( -1, NULL, NULL );
 		VectorClear( com_vr.eyeOffset );
+		VectorClear( com_vr.otherEyeOffset );
 		com_vr.eye = 1;
 		com_vr.pass = VR_PASS_EYE;
 		SCR_DrawScreenField( STEREO_CENTER );
@@ -3353,6 +3354,7 @@ qboolean CL_VR_RenderFrame( void ) {
 		VR_EyeOffset( eye, eyeOffset );
 		re.VR_SetEye( eye, tangents, eyeOffset );
 		VectorCopy( eyeOffset, com_vr.eyeOffset );
+		VR_EyeOffset( eye ^ 1, com_vr.otherEyeOffset );    // (the shared scene draws its eyepiece too)
 		com_vr.pass = VR_PASS_EYE;
 		com_vr.eye = eye;
 

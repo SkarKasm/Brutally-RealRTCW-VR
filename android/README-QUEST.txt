@@ -1,4 +1,4 @@
-Brutally RealRTCW VR for standalone Quest 3 / 3S, version 0.17 (test build)
+Brutally RealRTCW VR for standalone Quest 3 / 3S, version 0.18 (test build)
 ===========================================================================
 
 The PC mod running on the headset itself, no PC or cable needed while you play.
@@ -16,6 +16,11 @@ If the game slows down in big fights, set Gore detail to Medium or Low in the la
 settings, or turn the hit reactions off with the extra console command
 +set vr_activeRagdolls 0
 or RealBlood's runs off with +set vr_bloodRuns 0
+
+New in 0.18:
+  - Scopes work in the right eye too. With the shared scene (0.16) the right eye was shown
+    the left eye's eyepiece, dark unless the left eye was behind the scope. Each eye now
+    gets its own, and so do the binoculars' lenses and the comfort vignette.
 
 New in 0.17:
   - Sound now uses OpenAL, like the PC version. Music comes back and gunfire is no longer

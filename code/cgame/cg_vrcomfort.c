@@ -170,7 +170,7 @@ static void CF_TeleportArc( void ) {
 CF_Vignette
 ==============
 */
-static void CF_Vignette( void ) {
+static void CF_Vignette( const vec3_t eyeOffset ) {
 	static const byte clear[4] = { 0, 0, 0, 0 }, black[4] = { 0, 0, 0, 255 };
 	playerState_t *ps = &cg.predictedPlayerState;
 	vec3_t eye, centre, in0, in1, mid0, mid1, out0, out1;
@@ -205,7 +205,7 @@ static void CF_Vignette( void ) {
 	// a ring in front of this eye: clear in the middle, fading to black at the edges
 	VectorCopy( cg.refdef.vieworg, eye );
 	for ( i = 0; i < 3; i++ ) {
-		VectorMA( eye, cgVR->eyeOffset[i], cg.refdef.viewaxis[i], eye );
+		VectorMA( eye, eyeOffset[i], cg.refdef.viewaxis[i], eye );
 	}
 	VectorMA( eye, d, cg.refdef.viewaxis[0], centre );
 	inner = d * tan( DEG2RAD( 62.0f - 30.0f * cfAmount * Com_Clamp( 0, 1, vr_vignette.value ) ) );
@@ -350,5 +350,5 @@ void CG_VR_Comfort( void ) {
 		return;
 	}
 	CF_TeleportArc();
-	CF_Vignette();
+	CG_VR_EachEye( CF_Vignette );
 }

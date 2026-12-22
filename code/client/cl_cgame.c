@@ -439,6 +439,10 @@ renderer's scene (entities, polys, lights, coronas, fog, the views and any pictu
 over them) is written down as it goes through, and the right eye gets the same calls again
 instead of a second run of the cgame. The renderer still places each eye where it is and
 culls for it. The scope's picture is drawn once anyway (first eye), so it isn't written down.
+What the cgame draws differently for each eye (a scope's eyepiece, the binoculars' lenses,
+the vignette) it draws twice on the first eye while com_vr.sceneShared is set, marking each
+with com_vr.polyEye: this eye's goes to the renderer only, the other eye's is only written
+down.
 
 ==============================================================================
 */
@@ -788,7 +792,7 @@ intptr_t CL_CgameSystemCalls( intptr_t *args ) {
 		re.AddRefEntityToScene( VMA( 1 ) );
 		return 0;
 	case CG_R_ADDPOLYTOSCENE:
-		if ( args[2] > 0 ) {
+		if ( args[2] > 0 && com_vr.polyEye != VR_POLYEYE_THIS ) {
 			int *d = VRR_Op( VRR_POLY, 8 + args[2] * sizeof( polyVert_t ) );
 			if ( d ) {
 				d[0] = args[1];
@@ -796,11 +800,13 @@ intptr_t CL_CgameSystemCalls( intptr_t *args ) {
 				memcpy( d + 2, VMA( 3 ), args[2] * sizeof( polyVert_t ) );
 			}
 		}
-		re.AddPolyToScene( args[1], args[2], VMA( 3 ) );
+		if ( com_vr.polyEye != VR_POLYEYE_OTHER ) {
+			re.AddPolyToScene( args[1], args[2], VMA( 3 ) );
+		}
 		return 0;
 		// Ridah
 	case CG_R_ADDPOLYSTOSCENE:
-		if ( args[2] > 0 && args[4] > 0 ) {
+		if ( args[2] > 0 && args[4] > 0 && com_vr.polyEye != VR_POLYEYE_THIS ) {
 			int *d = VRR_Op( VRR_POLYS, 12 + args[2] * args[4] * sizeof( polyVert_t ) );
 			if ( d ) {
 				d[0] = args[1];
@@ -809,7 +815,9 @@ intptr_t CL_CgameSystemCalls( intptr_t *args ) {
 				memcpy( d + 3, VMA( 3 ), args[2] * args[4] * sizeof( polyVert_t ) );
 			}
 		}
-		re.AddPolysToScene( args[1], args[2], VMA( 3 ), args[4] );
+		if ( com_vr.polyEye != VR_POLYEYE_OTHER ) {
+			re.AddPolysToScene( args[1], args[2], VMA( 3 ), args[4] );
+		}
 		return 0;
 	case CG_RB_ZOMBIEFXADDNEWHIT:
 		re.ZombieFXAddNewHit( args[1], VMA( 2 ), VMA( 3 ) );
@@ -1331,14 +1339,19 @@ void CL_CGameRendering( stereoFrame_t stereo ) {
 			vrRec.used = 0;
 			vrRec.skip = 0;
 			vrRec.failed = qfalse;
+			com_vr.sceneShared = 1;     // the cgame draws the right eye's own parts too
 			VM_Call( cgvm, CG_DRAW_ACTIVE_FRAME, cl.serverTime, stereo, clc.demoplaying );
 			VM_Debug( 0 );
+			com_vr.sceneShared = 0;
+			com_vr.polyEye = VR_POLYEYE_BOTH;
 			vrRec.state = vrRec.failed || vrRec.skip ? 0 : 2;
 			vrRec.frame = cls.framecount;
 			return;
 		}
 	}
 	vrRec.state = 0;
+	com_vr.sceneShared = 0;
+	com_vr.polyEye = VR_POLYEYE_BOTH;
 	VM_Call( cgvm, CG_DRAW_ACTIVE_FRAME, cl.serverTime, stereo, clc.demoplaying );
 	VM_Debug( 0 );
 }

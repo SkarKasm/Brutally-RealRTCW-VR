@@ -1860,6 +1860,7 @@ qboolean CG_VR_Active( void );
 qboolean CG_VR_FlatCutscene( void );
 qboolean CG_VR_EmptySwitch( void );
 qboolean CG_VR_EyePass( void );
+void CG_VR_EachEye( void ( *draw )( const vec3_t eyeOffset ) );
 qboolean CG_VR_2DPass( void );
 void CG_VR_Init( void );
 void CG_VR_BeginFrame( void );

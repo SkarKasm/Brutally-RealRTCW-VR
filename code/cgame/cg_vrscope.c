@@ -181,10 +181,10 @@ static void CG_VR_ReticleBar( float u0, float u1, float v0, float v1 ) {
 ==============
 CG_VR_Eyepiece
 
-The disc this eye sees on the rear lens.
+The disc an eye sees on the rear lens (CG_VR_EachEye).
 ==============
 */
-static void CG_VR_Eyepiece( void ) {
+static void CG_VR_Eyepiece( const vec3_t eyeOffset ) {
 	polyVert_t ring[VS_RINGS + 1][VS_SEGS];
 	polyVert_t p[4];
 	vec3_t eye, rel;
@@ -195,7 +195,7 @@ static void CG_VR_Eyepiece( void ) {
 	// this eye
 	VectorCopy( cg.refdef.vieworg, eye );
 	for ( i = 0; i < 3; i++ ) {
-		VectorMA( eye, cgVR->eyeOffset[i], cg.refdef.viewaxis[i], eye );
+		VectorMA( eye, eyeOffset[i], cg.refdef.viewaxis[i], eye );
 	}
 	VectorSubtract( eye, vs.centre, rel );
 	back = -DotProduct( rel, vs.axis[0] );
@@ -294,7 +294,7 @@ static void CG_VR_BinocView( void ) {
 	trap_R_VR_EndScope();
 }
 
-static void CG_VR_BinocEyepiece( void ) {
+static void CG_VR_BinocEyepiece( const vec3_t eyeOffset ) {
 	polyVert_t ring[VS_RINGS + 1][VS_SEGS];
 	polyVert_t p[4];
 	float u, v, f, b, a;
@@ -303,7 +303,7 @@ static void CG_VR_BinocEyepiece( void ) {
 	// a lens straight ahead of this eye
 	VectorCopy( cg.refdef.vieworg, vs.centre );
 	for ( i = 0; i < 3; i++ ) {
-		VectorMA( vs.centre, cgVR->eyeOffset[i], cg.refdef.viewaxis[i], vs.centre );
+		VectorMA( vs.centre, eyeOffset[i], cg.refdef.viewaxis[i], vs.centre );
 		VectorCopy( cg.refdef.viewaxis[i], vs.axis[i] );
 	}
 	VectorMA( vs.centre, VB_DIST, vs.axis[0], vs.centre );
@@ -362,7 +362,7 @@ static void CG_VR_BinocEyepiece( void ) {
 CG_VR_RenderScope
 
 Before the eye view is rendered: the scope's picture (first eye only, the view through it
-is the same for both), then the eyepiece.
+is the same for both), then the eyepiece, from where each eye is.
 ==============
 */
 void CG_VR_RenderScope( void ) {
@@ -374,7 +374,7 @@ void CG_VR_RenderScope( void ) {
 		if ( cgVR->eye == 0 ) {
 			CG_VR_BinocView();
 		}
-		CG_VR_BinocEyepiece();
+		CG_VR_EachEye( CG_VR_BinocEyepiece );
 		return;
 	}
 	if ( vs.frame != cg.clientFrame ) {
@@ -383,7 +383,7 @@ void CG_VR_RenderScope( void ) {
 	if ( cgVR->eye == 0 ) {
 		CG_VR_ScopeView();
 	}
-	CG_VR_Eyepiece();
+	CG_VR_EachEye( CG_VR_Eyepiece );
 }
 
 // a scope is being looked through this frame (for the reticle and such)

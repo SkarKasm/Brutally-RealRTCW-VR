@@ -47,6 +47,27 @@ qboolean CG_VR_EyePass( void ) {
 	return cgVR && cgVR->active && cgVR->pass == VR_PASS_EYE;
 }
 
+/*
+==============
+CG_VR_EachEye
+
+Something drawn differently for each eye, from where that eye is (a scope's eyepiece, the
+binoculars' lenses, the vignette). When the engine shows this eye's scene to the other eye
+as well (vr_eyeReplay), the other eye's version is drawn now too, marked for it alone.
+==============
+*/
+void CG_VR_EachEye( void ( *draw )( const vec3_t eyeOffset ) ) {
+	if ( cgVR->sceneShared ) {
+		cgVR->polyEye = VR_POLYEYE_THIS;
+		draw( cgVR->eyeOffset );
+		cgVR->polyEye = VR_POLYEYE_OTHER;
+		draw( cgVR->otherEyeOffset );
+		cgVR->polyEye = VR_POLYEYE_BOTH;
+	} else {
+		draw( cgVR->eyeOffset );
+	}
+}
+
 qboolean CG_VR_2DPass( void ) {
 	return cgVR && cgVR->active && cgVR->pass == VR_PASS_2D;
 }
