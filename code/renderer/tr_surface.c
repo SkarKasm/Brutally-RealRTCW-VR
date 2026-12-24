@@ -1035,19 +1035,107 @@ void R_VRG_Room( const vrGoreDraw_t *gd, int *verts, int *indexes ) {
 		return;
 	}
 	for ( i = 0; i < gd->numSurfaces && i < VRG_MAX_SURFS; i++ ) {
-		if ( gd->surf[i].numSub > sub ) {
-			sub = gd->surf[i].numSub;
+		int n = gd->surf[i].numSubVerts > 0 ? gd->surf[i].numSubVerts : gd->surf[i].numSub * 3;
+		if ( n > sub ) {
+			sub = n;
 		}
 	}
-	*verts = gd->numFleshVerts > sub * 3 ? gd->numFleshVerts : sub * 3;
-	*indexes = gd->numFleshIndexes > sub * 3 ? gd->numFleshIndexes : sub * 3;
-	// (never so much that the reservation itself is an error: the gore is cut short instead)
+	*verts = gd->numFleshVerts > sub ? gd->numFleshVerts : sub;
+	*indexes = gd->numFleshIndexes > sub ? gd->numFleshIndexes : sub;
+	// (never so much that the reservation itself is an error: what doesn't fit goes on in
+	// another batch, R_VRG_DrawMesh)
 	if ( *verts > SHADER_MAX_VERTEXES / 4 ) {
 		*verts = SHADER_MAX_VERTEXES / 4;
 	}
 	if ( *indexes > SHADER_MAX_INDEXES / 4 ) {
 		*indexes = SHADER_MAX_INDEXES / 4;
 	}
+}
+
+/*
+=============
+R_VRG_DrawMesh
+
+RealRTCW-VR: a mesh of shared vertexes into tess, each written by put( i, v ) (its index in the
+mesh, its slot in tess). All of it at once when it fits; else in as many batches as it takes,
+each triangle with its corners, the batch drawn whenever it is full (as an overflow check does
+it). A badly torn body's wound walls can be more than a whole batch: they were not drawn at all.
+Returns qtrue if a batch was drawn on the way (what was in tess before is gone then).
+=============
+*/
+qboolean R_VRG_DrawMesh( int n, int numIndexes, const int *idx, void ( *put )( int i, int v ) ) {
+	// where each of the vertexes is in this batch (stamp: which batch that was)
+	static int *slot, *stamp, cap, batch;
+	qboolean flushed = qfalse;
+	int i, k, tris;
+
+	if ( n <= 0 || numIndexes < 3 || !idx ) {
+		return qfalse;
+	}
+	if ( tess.numVertexes + n <= SHADER_MAX_VERTEXES - 1 && tess.numIndexes + numIndexes <= SHADER_MAX_INDEXES - 1 ) {
+		int first = tess.numVertexes;
+		for ( i = 0; i < n; i++ ) {
+			put( i, first + i );
+		}
+		for ( i = 0; i < numIndexes; i++ ) {
+			tess.indexes[tess.numIndexes++] = first + ( idx[i] >= 0 && idx[i] < n ? idx[i] : 0 );
+		}
+		tess.numVertexes += n;
+		return qfalse;
+	}
+	if ( n > cap ) {
+		free( slot );
+		free( stamp );
+		cap = n + 1024;
+		slot = malloc( sizeof( int ) * cap );
+		stamp = malloc( sizeof( int ) * cap );
+		if ( !slot || !stamp ) {
+			free( slot );
+			free( stamp );
+			cap = 0;
+			slot = stamp = NULL;
+			return qfalse;
+		}
+		memset( stamp, 0, sizeof( int ) * cap );
+		batch = 0;
+	}
+	if ( ++batch <= 0 ) {
+		memset( stamp, 0, sizeof( int ) * cap );
+		batch = 1;
+	}
+	tris = numIndexes / 3;
+	for ( i = 0; i < tris; i++ ) {
+		const int *t = idx + i * 3;
+		int need = 0;
+		for ( k = 0; k < 3; k++ ) {
+			if ( t[k] < 0 || t[k] >= n ) {
+				break;
+			}
+			need += stamp[t[k]] != batch;
+		}
+		if ( k < 3 ) {
+			continue;
+		}
+		if ( tess.numVertexes + need > SHADER_MAX_VERTEXES - 1 || tess.numIndexes + 3 > SHADER_MAX_INDEXES - 1 ) {
+			RB_EndSurface();
+			RB_BeginSurface( tess.shader, tess.fogNum );
+			flushed = qtrue;
+			if ( ++batch <= 0 ) {
+				memset( stamp, 0, sizeof( int ) * cap );
+				batch = 1;
+			}
+		}
+		for ( k = 0; k < 3; k++ ) {
+			int v = t[k];
+			if ( stamp[v] != batch ) {
+				stamp[v] = batch;
+				slot[v] = tess.numVertexes++;
+				put( v, slot[v] );
+			}
+			tess.indexes[tess.numIndexes++] = slot[v];
+		}
+	}
+	return flushed;
 }
 
 // a voxel gored head's drawing (cg_vrgore.c), NULL for anything else
@@ -1151,6 +1239,37 @@ static void R_VRG_Mesh( const void *surface, int firstVert, int numVerts, int fi
 		for ( k = 0; k < 3; k++ ) {
 			tess.indexes[tess.numIndexes++] = triangles[t * 3 + k] + firstVert;
 		}
+	}
+	extra = 0;
+	if ( gs->numSubVerts > 0 && gs->subVerts && gs->subIndexes ) {
+		// the pieces with their corners shared (fewer vertexes): only if all of them fit
+		n = gs->numSubVerts;
+		if ( gs->numSub > 0 && firstVert + numVerts + n <= SHADER_MAX_VERTEXES - 1 &&
+			 tess.numIndexes + gs->numSub * 3 <= SHADER_MAX_INDEXES - 1 ) {
+			for ( i = 0; i < n; i++ ) {
+				const float *sv = gs->subVerts + i * VRG_SUBVERT_FLOATS, *w = sv + 1;
+				int t = (int)sv[0], c[3], v = firstVert + numVerts + i;
+				for ( k = 0; k < 3; k++ ) {
+					c[k] = firstVert + ( t >= 0 && t < numTriangles ? triangles[t * 3 + k] : 0 );
+				}
+				for ( j = 0; j < 3; j++ ) {
+					tess.xyz[v][j] = w[0] * tess.xyz[c[0]][j] + w[1] * tess.xyz[c[1]][j] + w[2] * tess.xyz[c[2]][j];
+					tess.normal[v][j] = w[0] * tess.normal[c[0]][j] + w[1] * tess.normal[c[1]][j] + w[2] * tess.normal[c[2]][j];
+				}
+				for ( j = 0; j < 2; j++ ) {
+					tess.texCoords[v][0][j] = w[0] * tess.texCoords[c[0]][0][j] + w[1] * tess.texCoords[c[1]][0][j] + w[2] * tess.texCoords[c[2]][0][j];
+					tess.texCoords[v][1][j] = 0;
+				}
+			}
+			for ( i = 0; i < gs->numSub * 3; i++ ) {
+				int idx = gs->subIndexes[i];
+				tess.indexes[tess.numIndexes++] = firstVert + numVerts + ( idx >= 0 && idx < n ? idx : 0 );
+			}
+			extra = n;
+		}
+		tess.numVertexes = firstVert + extra;     // (the caller adds the surface's own)
+		R_VRG_HeadDecals( e, firstVert, numVerts + extra, firstIndex, numVerts );
+		return;
 	}
 	numSub = gs->numSub;
 	// (never into the last slot: RB_EndSurface takes a write there for an overflow)

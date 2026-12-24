@@ -120,6 +120,8 @@ typedef struct {
 	float       pose[VRG_MAX_BONES * 12];
 	vec3_t      origin, axis[3];
 	float       draw[VRG_POSE_FLOATS];      // what the renderer reads this frame
+	int         detail;         // how finely he is drawn (Gore_SetDetail, VRG_Detail)
+	float       viewDist;       // from the eye as he looks (a scope brings him near), last drawn
 
 	// its head (a model of its own on tag_head)
 	qhandle_t   hHead;
@@ -151,6 +153,7 @@ typedef struct {
 	float       spin;
 	qboolean    resting;
 	int         nextDrip;
+	int         detail;
 } vrgPiece_t;
 
 static vrgModel_t vrgModels[32];
@@ -158,11 +161,67 @@ static vrgHeadName_t vrgHeadNames[64];
 static const float vrgIdentity[12] = { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 };
 static vrgEnt_t vrgEnts[VRG_MAX_ENTS];
 static vrgPiece_t vrgPieces[VRG_MAX_PIECES];
+
+static int vrgFrameBodies, vrgFrameTris;    // wounded bodies drawn this frame, and their triangles (slow-frame log)
+
+static int VRG_Rank( const vrgEnt_t *me, float dist ) {
+	int i, n = 0;
+
+	for ( i = 0; i < VRG_MAX_ENTS; i++ ) {
+		const vrgEnt_t *e = &vrgEnts[i];
+		n += e != me && e->body && cg.time - e->lastSeen < 200 && e->viewDist < dist;
+	}
+	return n;
+}
+
+// the slow-frame log's numbers (cg_vrblood.c): wounded bodies drawn last frame, their triangles
+void CG_VRGore_FrameCounts( int *bodies, int *tris ) {
+	*bodies = vrgFrameBodies;
+	*tris = vrgFrameTris;
+	vrgFrameBodies = vrgFrameTris = 0;
+}
 static int vrgPieceNext;
 static qhandle_t vrgFleshShader, vrgInsideShader;
 static qhandle_t vrgBloodShader[VRG_BLOOD_SETS];     // Soldier of Fortune 2's splash, the soak, the run
 static qhandle_t vrgAtlasShader;                    // all of them in one (0: not to be had)
-static vmCvar_t vr_goreCell, vr_goreDebug, vr_bloodAtlas, vr_bloodRuns;
+static vmCvar_t vr_goreCell, vr_goreDebug, vr_bloodAtlas, vr_bloodRuns, vr_goreThread, vr_goreDetail;
+
+/*
+=================
+VRG_Detail / VRG_ViewDist / VRG_Rank
+
+How finely a wounded body is drawn (cg_gore.h Gore_SetDetail): all of it within about six
+metres for the three nearest of the wounded; the others and those further off coarser. A
+body torn open is many times the triangles of a whole one, VR draws each twice, and the
+renderer lights each every frame. vr_goreDetail 0: every body drawn in full.
+=================
+*/
+static int VRG_Detail( int was, float dist, int rank ) {
+	static const float reach[2] = { 260, 750 };     // game units (inches)
+	int d;
+
+	if ( !vr_goreDetail.integer ) {
+		return 0;
+	}
+	for ( d = 0; d < 2; d++ ) {
+		if ( dist < reach[d] * ( was <= d ? 1.15f : 1.0f ) ) {      // (no flicking to and fro at the edge)
+			break;
+		}
+	}
+	if ( rank >= 8 ) {
+		d = 2;
+	} else if ( rank >= 3 && d < 1 ) {
+		d = 1;
+	}
+	return d;
+}
+
+static float VRG_ViewDist( const vec3_t at ) {
+	// (as large as he looks: through a scope he is near; a headset's wide view counts as normal)
+	float k = tan( DEG2RAD( cg.refdef.fov_x ) * 0.5f ) / 0.84f;
+	return Distance( at, cg.refdef.vieworg ) * ( k < 1.0f ? k : 1.0f );
+}
+
 static void VRG_ToWorld( const vec3_t origin, vec3_t axis[3], const vec3_t local, vec3_t out );
 
 /*
@@ -327,6 +386,13 @@ void CG_VRGore_Init( void ) {
 	trap_Cvar_Register( &vr_goreCell, "vr_goreVoxel", "0.4", CVAR_LATCH );   // voxel size, units (1 cm)
 	trap_Cvar_Register( &vr_goreDebug, "vr_goreDebug", "0", 0 );
 	trap_Cvar_Register( &vr_bloodRuns, "vr_bloodRuns", "1", CVAR_ARCHIVE );
+	trap_Cvar_Register( &vr_goreDetail, "vr_goreDetail", "1", CVAR_ARCHIVE );
+	// wounds worked out on a thread of their own, drawn a frame or few later, so no shot holds a
+	// frame up (worst frame in the MoHAA test: 52 ms before, 1 ms after). vr_goreThread 0: in the
+	// frame they are made, one body a frame. (Gore_Shutdown, CG_VRGore_Shutdown, stops the thread
+	// before the cgame is unloaded.)
+	trap_Cvar_Register( &vr_goreThread, "vr_goreThread", "1", CVAR_ARCHIVE | CVAR_LATCH );
+	Gore_Async( vr_goreThread.integer );
 	VRG_LoadSkeleton();
 	vrgFleshShader = trap_R_RegisterShader( "vr_goreflesh" );
 	vrgInsideShader = trap_R_RegisterShader( "vr_goreinside" );
@@ -1708,12 +1774,19 @@ static void VRG_DrawBody( vrgEnt_t *e, refEntity_t *body ) {
 		static const float white[3] = { 255, 255, 255 }, none[3] = { 0, 0, 0 }, up[3] = { 0, 0, 1 };
 		double t0 = CG_VRPerf_Now();
 		VRG_RunsFrame( e->entityNum, e->body, e->pose, body->origin, (vec3_t *)body->axis );
+		trap_Cvar_Update( &vr_goreDetail );
+		Gore_SetTime( cg.time );
+		e->viewDist = VRG_ViewDist( body->origin );
+		e->detail = VRG_Detail( e->detail, e->viewDist, VRG_Rank( e, e->viewDist ) );
+		Gore_SetDetail( e->body, e->detail );
 		d = Gore_Draw( e->body, e->pose, white, none, up );
 		CG_VRPerf_Add( VRP_GOREDRAW, CG_VRPerf_Now() - t0 );
 	}
 	if ( !d ) {
 		return;
 	}
+	vrgFrameBodies++;
+	vrgFrameTris += Gore_DrawnTris( e->body );
 	// the pose, any cut it had (cg_vrextras.c), then ours
 	memcpy( e->draw, e->pose, sizeof( float ) * 12 * n );
 	at = n * 12;
@@ -1797,6 +1870,7 @@ static void VRG_DrawHead( vrgEnt_t *e, refEntity_t *head ) {
 		static const float white[3] = { 255, 255, 255 }, none[3] = { 0, 0, 0 }, up[3] = { 0, 0, 1 };
 		double t0 = CG_VRPerf_Now();
 		VRG_RunsFrame( e->entityNum, e->head, vrgIdentity, head->origin, (vec3_t *)head->axis );
+		Gore_SetDetail( e->head, e->detail );     // (as his body)
 		d = Gore_Draw( e->head, vrgIdentity, white, none, up );
 		CG_VRPerf_Add( VRP_GOREDRAW, CG_VRPerf_Now() - t0 );
 	}
@@ -1942,6 +2016,8 @@ void CG_VRGore_AddPieces( void ) {
 		p->ref.renderfx |= RF_LIGHTING_ORIGIN;
 		p->ref.reFlags |= REFLAG_FULL_LOD;
 
+		p->detail = VRG_Detail( p->detail, VRG_ViewDist( p->pos ), 0 );
+		Gore_SetDetail( p->body, p->detail );
 		d = Gore_Draw( p->body, p->pose, white, none, up );
 		if ( !d ) {
 			continue;

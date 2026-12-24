@@ -2951,6 +2951,7 @@ int         CG_VR_GoreQuality( void );
 enum { VRP_PHYSICS, VRP_GORESHOT, VRP_GOREDRAW, VRP_DROPS, VRP_BODYBLOOD, VRP_NUM };
 double      CG_VRPerf_Now( void );
 void        CG_VRPerf_Add( int what, double ms );
+void        CG_VRGore_FrameCounts( int *bodies, int *tris );    // cg_vrgore.c: wounded bodies drawn last frame
 qboolean    CG_VRX_Stunned( centity_t *cent );
 qboolean    CG_Ragdoll_PhysHits( void );     // bullets knock the living about physically (vr_activeHits)
 int         CG_VRX_DownedStyle( centity_t *cent );

@@ -134,6 +134,57 @@ void CG_VRPerf_Add( int what, double ms ) {
 	vrpCount[what]++;
 }
 
+/*
+=================
+VRP_SlowFrame
+
+vr_goreSlowLog 1 (the default): a frame that took over 40 ms, and what of it was the gore's and
+the physics', into vr_gore_slow.txt in the game's settings folder (the first of each quarter of
+a second, and any worse than that; the file is written at most every 5 seconds). So a stutter
+seen in play can be told from its numbers. In the MoHAA port it showed the hitches left there
+are not in the gore steps it times.
+=================
+*/
+static void VRP_SlowFrame( void ) {
+	static vmCvar_t vr_goreSlowLog;
+	static qboolean registered;
+	static char text[32768];
+	static int len, written, lines;
+	static double last, nextWrite, worst, nextFile;
+	double now = CG_VRPerf_Now(), frame = last > 0 ? now - last : 0;
+	int bodies, tris;
+
+	if ( !registered ) {
+		trap_Cvar_Register( &vr_goreSlowLog, "vr_goreSlowLog", "1", CVAR_ARCHIVE );
+		registered = qtrue;
+	}
+	trap_Cvar_Update( &vr_goreSlowLog );
+	last = now;
+	CG_VRGore_FrameCounts( &bodies, &tris );
+	if ( vr_goreSlowLog.integer && frame > 40 && frame < 2000 && len < (int)sizeof( text ) - 400 &&
+		 ( now > nextWrite || frame > worst * 1.5 ) ) {
+		if ( !lines++ ) {
+			len += Com_sprintf( text + len, sizeof( text ) - len,
+								"frames over 40 ms: map time | whole frame | physics, gore shots, gore meshes, blood drops, body blood (ms) | wounded bodies, triangles\n" );
+		}
+		len += Com_sprintf( text + len, sizeof( text ) - len, "%s %7.1fs  %6.1f | %5.1f %5.1f %5.1f %5.1f %5.1f | %d bodies %d tris\n",
+							cgs.mapname, cg.time * 0.001f, frame, vrpFrame[VRP_PHYSICS], vrpFrame[VRP_GORESHOT], vrpFrame[VRP_GOREDRAW],
+							vrpFrame[VRP_DROPS], vrpFrame[VRP_BODYBLOOD], bodies, tris );
+		nextWrite = now + 250;
+		worst = frame;
+	}
+	if ( len != written && now > nextFile ) {
+		fileHandle_t f;
+		trap_FS_FOpenFile( "vr_gore_slow.txt", &f, FS_WRITE );
+		if ( f ) {
+			trap_FS_Write( text, len, f );
+			trap_FS_FCloseFile( f );
+		}
+		written = len;
+		nextFile = now + 5000;
+	}
+}
+
 // once a frame (the first eye)
 static void VRP_Frame( void ) {
 	static const char *names[VRP_NUM] = { "physics", "gore shots", "gore meshes", "blood drops", "body blood" };
@@ -142,6 +193,7 @@ static void VRP_Frame( void ) {
 	CG_VR_GoreQuality();
 	trap_Cvar_Update( &vr_goreQuality );
 	trap_Cvar_Update( &vr_perfStats );
+	VRP_SlowFrame();
 	for ( i = 0; i < VRP_NUM; i++ ) {
 		if ( vrpFrame[i] > vrpMax[i] ) {
 			vrpMax[i] = vrpFrame[i];

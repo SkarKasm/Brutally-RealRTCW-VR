@@ -1865,19 +1865,62 @@ static int R_VRG_SurfIndex( const mdsHeader_t *header, const mdsSurface_t *surfa
 	return -1;
 }
 
-static void R_VRG_Skin( const vrGoreDraw_t *gd, const mdsHeader_t *header, const mdsSurface_t *surface, int firstVert, int numVerts, int firstIndex ) {
+qboolean R_VRG_DrawMesh( int n, int numIndexes, const int *idx, void ( *put )( int i, int v ) );     // tr_surface.c
+
+// a corner of a piece of the cut skin, weighted from its triangle's three (R_VRG_DrawMesh's put)
+static struct {
+	const vrGoreSurf_t *gs;
+	const int   *triangles;
+	int         numVerts;
+	const vec4_t *xyz, *nrm;
+	const float ( *st )[2];         // NULL: tess.texCoords from first
+	int         first;
+} vrgSkin;
+
+static void R_VRG_SubVert( int i, int v ) {
+	const float *sv = vrgSkin.gs->subVerts + i * VRG_SUBVERT_FLOATS, *w = sv + 1;
+	int t = (int)sv[0], c[3], j, k;
+
+	for ( k = 0; k < 3; k++ ) {
+		c[k] = t >= 0 && t < vrgSkin.gs->numTriangles ? vrgSkin.triangles[t * 3 + k] : 0;
+		if ( c[k] < 0 || c[k] >= vrgSkin.numVerts ) {
+			c[k] = 0;
+		}
+	}
+	for ( j = 0; j < 3; j++ ) {
+		tess.xyz[v][j] = w[0] * vrgSkin.xyz[c[0]][j] + w[1] * vrgSkin.xyz[c[1]][j] + w[2] * vrgSkin.xyz[c[2]][j];
+		tess.normal[v][j] = w[0] * vrgSkin.nrm[c[0]][j] + w[1] * vrgSkin.nrm[c[1]][j] + w[2] * vrgSkin.nrm[c[2]][j];
+	}
+	for ( j = 0; j < 2; j++ ) {
+		if ( vrgSkin.st ) {
+			tess.texCoords[v][0][j] = w[0] * vrgSkin.st[c[0]][j] + w[1] * vrgSkin.st[c[1]][j] + w[2] * vrgSkin.st[c[2]][j];
+		} else {
+			tess.texCoords[v][0][j] = w[0] * tess.texCoords[vrgSkin.first + c[0]][0][j] + w[1] * tess.texCoords[vrgSkin.first + c[1]][0][j] +
+									  w[2] * tess.texCoords[vrgSkin.first + c[2]][0][j];
+		}
+		tess.texCoords[v][1][j] = 0;
+	}
+}
+
+// the skin round the holes. Returns qtrue if a batch had to be drawn on the way (a big wound's
+// pieces didn't fit with the rest): the surface's vertexes are no longer in tess then.
+static qboolean R_VRG_Skin( const vrGoreDraw_t *gd, const mdsHeader_t *header, const mdsSurface_t *surface, int firstVert, int numVerts, int firstIndex ) {
+	// the surface's own vertexes, kept when its pieces take more than one batch (a new batch
+	// starts empty)
+	static vec4_t xyz[MDS_MAX_VERTS], nrm[MDS_MAX_VERTS];
+	static float st[MDS_MAX_VERTS][2];
 	const vrGoreSurf_t *gs;
 	const int *triangles;
 	int s, i, k, j, numSub;
 
 	s = R_VRG_SurfIndex( header, surface );
 	if ( s < 0 || s >= gd->numSurfaces ) {
-		return;
+		return qfalse;
 	}
 	gs = &gd->surf[s];
 	if ( gs->numKeep < 0 || gs->numVerts != surface->numVerts || gs->numTriangles != surface->numTriangles ||
 		 numVerts != surface->numVerts ) {
-		return;     // untouched, or not the model (or the detail) it was worked out for: drawn whole
+		return qfalse;     // untouched, or not the model (or the detail) it was worked out for: drawn whole
 	}
 	triangles = ( const int * )( (const byte *)surface + surface->ofsTriangles );
 	tess.numIndexes = firstIndex;
@@ -1890,6 +1933,43 @@ static void R_VRG_Skin( const vrGoreDraw_t *gd, const mdsHeader_t *header, const
 			tess.indexes[tess.numIndexes++] = triangles[t * 3 + k] + firstVert;
 		}
 	}
+
+	// the pieces with their corners shared (cg_gore.cpp subVerts / subIndexes): all of them, in
+	// another batch if they must
+	// (not for the blood drawn on him, which goes on to keep only the triangles under it: a new
+	// batch would draw the skin with the blood's shader. A blood draw cuts it short instead.)
+	if ( gs->numSub > 0 && gs->numSubVerts > 0 && gs->subVerts && gs->subIndexes &&
+		 ( ( tess.numVertexes + gs->numSubVerts <= SHADER_MAX_VERTEXES - 1 && tess.numIndexes + gs->numSub * 3 <= SHADER_MAX_INDEXES - 1 ) ||
+		   !tess.shader || ( Q_stricmp( tess.shader->name, "vr_bodyblood" ) && Q_stricmpn( tess.shader->name, "vr_bodywound", 12 ) &&
+							 Q_stricmpn( tess.shader->name, "vr_goreblood", 12 ) ) ) ) {
+		vrgSkin.gs = gs;
+		vrgSkin.triangles = triangles;
+		vrgSkin.numVerts = numVerts;
+		if ( tess.numVertexes + gs->numSubVerts <= SHADER_MAX_VERTEXES - 1 &&
+			 tess.numIndexes + gs->numSub * 3 <= SHADER_MAX_INDEXES - 1 ) {
+			vrgSkin.xyz = (const vec4_t *)&tess.xyz[firstVert];
+			vrgSkin.nrm = (const vec4_t *)&tess.normal[firstVert];
+			vrgSkin.st = NULL;
+			vrgSkin.first = firstVert;
+		} else {
+			if ( numVerts > MDS_MAX_VERTS ) {
+				return qfalse;
+			}
+			for ( i = 0; i < numVerts; i++ ) {
+				VectorCopy( tess.xyz[firstVert + i], xyz[i] );
+				VectorCopy( tess.normal[firstVert + i], nrm[i] );
+				st[i][0] = tess.texCoords[firstVert + i][0][0];
+				st[i][1] = tess.texCoords[firstVert + i][0][1];
+			}
+			vrgSkin.xyz = (const vec4_t *)xyz;
+			vrgSkin.nrm = (const vec4_t *)nrm;
+			vrgSkin.st = (const float ( * )[2])st;
+			vrgSkin.first = 0;
+		}
+		return R_VRG_DrawMesh( gs->numSubVerts, gs->numSub * 3, gs->subIndexes, R_VRG_SubVert );
+	}
+
+	// (an older cgame: a corner for each piece, cut short at the end of the batch)
 	numSub = gs->numSub;
 	// (never into the last slot: RB_EndSurface takes a write there for an overflow)
 	if ( tess.numVertexes + numSub * 3 > SHADER_MAX_VERTEXES - 1 ) {
@@ -1924,37 +2004,39 @@ static void R_VRG_Skin( const vrGoreDraw_t *gd, const mdsHeader_t *header, const
 			tess.indexes[tess.numIndexes++] = v;
 		}
 	}
+	return qfalse;
+}
+
+// a wound wall's vertex (R_VRG_DrawMesh's put)
+static const vrGoreDraw_t *vrgFlesh;
+
+static void R_VRG_FleshVert( int i, int v ) {
+	int k;
+
+	for ( k = 0; k < 3; k++ ) {
+		tess.xyz[v][k] = vrgFlesh->fleshXyz[i * 3 + k];
+		tess.normal[v][k] = vrgFlesh->fleshNormal[i * 3 + k];
+	}
+	for ( k = 0; k < 4; k++ ) {
+		tess.vertexColors[v][k] = vrgFlesh->fleshRGBA[i * 4 + k];
+	}
+	tess.texCoords[v][0][0] = tess.texCoords[v][0][1] = 0;
+	tess.texCoords[v][1][0] = tess.texCoords[v][1][1] = 0;
 }
 
 static void R_VRG_Flesh( const vrGoreDraw_t *gd, const mdsHeader_t *header, const mdsSurface_t *surface, int firstVert, int firstIndex ) {
-	int i, k, n;
-
 	tess.numIndexes = firstIndex;       // the body's own surface isn't drawn
 	tess.numVertexes = firstVert;
 	if ( surface != ( const mdsSurface_t * )( (const byte *)header + header->ofsSurfaces ) ) {
 		return;     // all of it, once: with the first surface
 	}
-	n = gd->numFleshVerts;
-	if ( n <= 0 || tess.numVertexes + n > SHADER_MAX_VERTEXES - 1 || tess.numIndexes + gd->numFleshIndexes > SHADER_MAX_INDEXES - 1 ) {
+	if ( gd->numFleshVerts <= 0 || !gd->fleshXyz || !gd->fleshNormal || !gd->fleshRGBA ) {
 		return;
 	}
-	for ( i = 0; i < n; i++ ) {
-		int v = tess.numVertexes + i;
-		for ( k = 0; k < 3; k++ ) {
-			tess.xyz[v][k] = gd->fleshXyz[i * 3 + k];
-			tess.normal[v][k] = gd->fleshNormal[i * 3 + k];
-		}
-		for ( k = 0; k < 4; k++ ) {
-			tess.vertexColors[v][k] = gd->fleshRGBA[i * 4 + k];
-		}
-		tess.texCoords[v][0][0] = tess.texCoords[v][0][1] = 0;
-		tess.texCoords[v][1][0] = tess.texCoords[v][1][1] = 0;
-	}
-	for ( i = 0; i < gd->numFleshIndexes; i++ ) {
-		int idx = gd->fleshIndexes[i];
-		tess.indexes[tess.numIndexes++] = tess.numVertexes + ( idx >= 0 && idx < n ? idx : 0 );
-	}
-	tess.numVertexes += n;
+	// all of it, in as many batches as it takes (past SHADER_MAX_VERTEXES a torn body's flesh
+	// was not drawn at all)
+	vrgFlesh = gd;
+	R_VRG_DrawMesh( gd->numFleshVerts, gd->numFleshIndexes, gd->fleshIndexes, R_VRG_FleshVert );
 }
 
 /*
@@ -2314,7 +2396,9 @@ void RB_SurfaceAnim( mdsSurface_t *surface ) {
 				R_VRG_Flesh( gd, header, surface, baseVertex, oldIndexes );
 				return;
 			}
-			R_VRG_Skin( gd, header, surface, baseVertex, render_count, oldIndexes );
+			if ( R_VRG_Skin( gd, header, surface, baseVertex, render_count, oldIndexes ) ) {
+				return;     // (its pieces went on in another batch: no blood drawn on what is gone from tess)
+			}
 		}
 	}
 	if ( tess.shader && !Q_stricmp( tess.shader->name, "vr_bodyblood" ) ) {
