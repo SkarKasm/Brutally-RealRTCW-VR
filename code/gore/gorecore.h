@@ -12,6 +12,7 @@
 #pragma once
 #include <stdint.h>
 #include <vector>
+#include <memory>
 #include <math.h>
 
 namespace gore {
@@ -38,6 +39,7 @@ enum : uint8_t { EMPTY = 0, SOLID = 1, BONE = 2, CARVED = 3 };
 
 struct Wound {
     V3 entry, dir; float rIn, rOut, length; bool exited;
+    float start;                    // how far from entry the body began (length is from there)
     int cellsRemoved, boneCellsHit;
 };
 
@@ -55,6 +57,17 @@ struct Mesh {
     std::vector<uint32_t> idx;
 };
 
+// Bytes a cell that never change once a body is made (how deep it is, whose bone it goes with):
+// every copy of the body shares the one array, instead of a megabyte or two each.
+class SharedBytes {
+    std::shared_ptr<std::vector<uint8_t>> v_;
+public:
+    void assign(size_t n, uint8_t x) { v_ = std::make_shared<std::vector<uint8_t>>(n, x); }
+    size_t size() const { return v_ ? v_->size() : 0; }
+    uint8_t& operator[](size_t i) { return (*v_)[i]; }
+    uint8_t operator[](size_t i) const { return (*v_)[i]; }
+};
+
 class VoxelBody {
 public:
     // cell = edge length (m). pad = empty border cells.
@@ -67,7 +80,15 @@ public:
     // A shot. 'energy' ~ how far it can travel through flesh (m); each bone cell
     // costs extra. Returns what happened. Cells are CARVED along a tube whose
     // radius grows from rIn at entry to rOut at exit.
-    Wound carve(V3 entry, V3 dir, float rIn, float rOut, float energy);
+    // small: a pistol's round. The first bone it meets stops it (chipped, not holed), and it
+    // stays in him: it never comes out the far side.
+    Wound carve(V3 entry, V3 dir, float rIn, float rOut, float energy, bool small = false);
+    bool noBone = false;            // the bone is a model of its own: remesh gives only the flesh
+    // the cells inside an organ, which is a model of its own too: no wall where it lies bare, only
+    // where a round has gone into it (null: none)
+    std::shared_ptr<const std::vector<uint8_t>> organ;
+    bool organAt(size_t i) const { return organ && (*organ)[i]; }
+    std::vector<int> removed;       // the cells carve took out, until whoever wants them clears it
 
     // Remove an explicit set of cells (e.g. a severed piece) - marks them EMPTY.
     void removeComponent(int label);
@@ -77,6 +98,7 @@ public:
     // (MP2VR does the same - 'crumb (gone)').
     std::vector<Piece> pieces(int crumbCells = 40);
     const std::vector<int>& labels() const { return label_; }
+    void dropLabels() { std::vector<int>().swap(label_); }   // (four bytes a cell: not kept in every body)
 
     // Surface of the remaining body (skin + wound walls) via naive surface nets.
     // onlyWounds: emit only faces that border a CARVED cell (the flesh layer).
@@ -84,7 +106,8 @@ public:
 
     // grid access
     int nx = 0, ny = 0, nz = 0; float cell = 0; V3 origin{0, 0, 0};
-    std::vector<uint8_t> state, depth, boneOf;   // depth in cells under the skin
+    std::vector<uint8_t> state;
+    SharedBytes depth, boneOf;                   // depth in cells under the skin
     inline int id(int x, int y, int z) const { return (z * ny + y) * nx + x; }
     inline bool in(int x, int y, int z) const { return x >= 0 && y >= 0 && z >= 0 && x < nx && y < ny && z < nz; }
     inline V3 centre(int x, int y, int z) const { return origin + V3{(x + 0.5f) * cell, (y + 0.5f) * cell, (z + 0.5f) * cell}; }

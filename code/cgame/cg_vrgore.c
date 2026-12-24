@@ -249,11 +249,13 @@ static qboolean VRG_On( void ) {
 VRG_LoadSkeleton
 
 The bones inside bodies and heads (models/vr_gore/skeleton.obj, z_vr_skeleton.pk3): a whole
-skeleton, bone by bone. vr_goreSkeleton 0, or no file: the old bone rods and skull shell.
+skeleton, bone by bone, fitted to each model and drawn as it is (no voxel bone), and the
+organs with it (models/vr_gore/organs.obj). vr_goreSkeleton 0, or no file: the old bone rods
+and skull shell, and no organs.
 =================
 */
 static void VRG_LoadSkeleton( void ) {
-	static vmCvar_t vr_goreSkeleton;
+	static vmCvar_t vr_goreSkeleton, vr_goreOrgans;
 	fileHandle_t f;
 	char *buf;
 	int len, n = 0;
@@ -279,6 +281,35 @@ static void VRG_LoadSkeleton( void ) {
 	trap_FS_FCloseFile( f );
 	if ( vr_goreDebug.integer ) {
 		CG_Printf( "vr gore: skeleton: %d bones\n", n );
+	}
+	if ( n <= 0 ) {
+		return;
+	}
+
+	// and the organs round them (models/vr_gore/organs.obj, beside skeleton.obj): lungs, heart,
+	// liver, stomach, guts, kidneys, spleen and brain, uncovered when the flesh goes. After
+	// Gore_SetSkeleton, which clears them, and before any model is loaded. vr_goreOrgans 0: none.
+	trap_Cvar_Register( &vr_goreOrgans, "vr_goreOrgans", "1", CVAR_ARCHIVE | CVAR_LATCH );
+	if ( !vr_goreOrgans.integer ) {
+		return;
+	}
+	len = trap_FS_FOpenFile( "models/vr_gore/organs.obj", &f, FS_READ );
+	if ( len <= 0 || !f ) {
+		if ( f ) {
+			trap_FS_FCloseFile( f );
+		}
+		return;
+	}
+	n = 0;
+	buf = malloc( len );
+	if ( buf ) {
+		trap_FS_Read( buf, len, f );
+		n = Gore_SetOrgans( buf, len );
+		free( buf );
+	}
+	trap_FS_FCloseFile( f );
+	if ( vr_goreDebug.integer ) {
+		CG_Printf( "vr gore: %d organs\n", n );
 	}
 }
 
@@ -384,6 +415,9 @@ static int VRG_Model( qhandle_t hModel, const char *path ) {
 	trap_FS_Read( buf, len, f );
 	trap_FS_FCloseFile( f );
 	cell = vr_goreCell.value < 0.3f ? 0.3f : ( vr_goreCell.value > 2.0f ? 2.0f : vr_goreCell.value );
+	// no limb against another or the trunk in the pose it is made in, or the body fills into one
+	// lump (the thighs together, the arms against the sides)
+	Gore_SpreadRest( rest, n, parents, names );
 	t = trap_Milliseconds();
 	m->gore = Gore_LoadModel( buf, len, rest, n, parents, flags, names, cell );
 	free( buf );

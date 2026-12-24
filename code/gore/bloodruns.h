@@ -69,6 +69,15 @@ struct Point {
 	int tri;
 	float b[3];
 	float noise, age;
+	mutable int seen = -1;          // Holes::version gone was looked up for
+	mutable bool gone = false;      // the skin isn't there any more
+};
+
+// where the skin has holes, finer than whole triangles: is it gone at this point of it?
+struct Holes {
+	bool ( *gone )( const void *ctx, int tri, const float b[3] );
+	const void *ctx;
+	int version;                    // changes when the answer can have
 };
 
 struct Run {
@@ -79,6 +88,7 @@ struct Run {
 	float dist = 0, noise = 1;
 	float clock = 0;                // since it started (keeps going once it has stopped: it soaks in)
 	bool started = false, done = false;
+	bool out = false;               // it has come out of its own wound onto the skin
 	int kind = 0;                   // 0 a bullet's run, 1 a cut's
 	std::vector<Point> pts;
 };
@@ -88,7 +98,7 @@ struct Drip {
 };
 
 // enum for AddWound's kind
-enum { WOUND_BULLET = 0, WOUND_HEAVY = 1, WOUND_STAB = 2, WOUND_DROP = 3 };    // DROP: blood that landed on him
+enum { WOUND_BULLET = 0, WOUND_HEAVY = 1, WOUND_STAB = 2, WOUND_DROP = 3, WOUND_EDGE = 4 };    // DROP: blood that landed on him; EDGE: a place on a torn wound's edge
 
 class Bleeder {
 public:
@@ -101,7 +111,7 @@ public:
 
 	// one fixed step (TTWVR steps at 60 Hz): down is the way gravity pulls, in the mesh's space
 	// (unit length). Drops that fall off are added to drips.
-	void Step( const Topology &t, const std::vector<V3> &pos, const std::vector<uint8_t> *alive,
+	void Step( const Topology &t, const std::vector<V3> &pos, const std::vector<uint8_t> *alive, const Holes *holes,
 			   V3 down, float dt, const Settings &s, std::vector<Drip> *drips );
 
 	bool Live() const;              // anything still running (or about to)
@@ -110,7 +120,7 @@ public:
 
 	// the trails as ribbons on the skin: 2 vertexes a point (xyz, the skin's normal there, RGBA),
 	// 6 indexes a stretch. lift: how far off the skin (units).
-	void Build( const Topology &t, const std::vector<V3> &pos, const std::vector<uint8_t> *alive, const Settings &s,
+	void Build( const Topology &t, const std::vector<V3> &pos, const std::vector<uint8_t> *alive, const Holes *holes, const Settings &s,
 				float lift, std::vector<float> &xyz, std::vector<float> &nrm, std::vector<unsigned char> &rgba,
 				std::vector<int> &idx, int maxVerts ) const;
 
