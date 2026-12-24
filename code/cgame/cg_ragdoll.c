@@ -1205,6 +1205,12 @@ static void RD_Step( ragdoll_t *rd, centity_t *cent, const vec3_t grabPoint, qbo
 	// has wandered far; otherwise it would fight the floor and never come to rest.
 	originMoved = Distance( cent->lerpOrigin, rd->hb.lastOrigin ) > 0.25f;
 	VectorCopy( cent->lerpOrigin, rd->hb.lastOrigin );
+	if ( !grabbed && !rd->hb.living && !originMoved ) {
+		// the dead aren't tethered to where they died: he lies where he was thrown (the server's
+		// body stays put, and the tether dragged him back along the floor towards it). Only a
+		// body the server moves (a mover, thrown again) is still followed.
+		VectorSubtract( rd->hb.p[P_PELVIS], cent->lerpOrigin, rd->hb.anchorOffset );
+	}
 	if ( !grabbed ) {
 		VectorAdd( cent->lerpOrigin, rd->hb.anchorOffset, target );
 		VectorSubtract( target, rd->hb.p[P_PELVIS], err );
@@ -2728,6 +2734,16 @@ void CG_Ragdoll_Apply( centity_t *cent, refEntity_t *body ) {
 		if ( rd->simTime != cg.time ) {
 			rd->simTime = cg.time;
 			gore = CG_VRX_GoreBits( cent );
+			if ( !grabbed && !rd->hb.living && dead ) {
+				// the dead re-anchored where they lie each frame (as in the MoHAA port): the tether
+				// dragged a thrown body back along the floor to where the server's corpse died. A
+				// body the server moves (a mover) is still followed.
+				vec3_t from;
+				HR_PointToLib( cent->lerpOrigin, from );
+				if ( Distance( from, rd->hb.lastOrigin ) <= 0.25f ) {
+					VectorSubtract( rd->hb.p[HR_P_PELVIS], from, rd->hb.anchorOffset );
+				}
+			}
 			if ( HR_Frame( &rd->hb, cent->lerpOrigin, grabbed, grabPoint,
 						   ( gore & VRX_GB_LARM ? HR_LIMB_LARM : 0 ) | ( gore & VRX_GB_RARM ? HR_LIMB_RARM : 0 ) |
 						   ( gore & VRX_GB_LLEG ? HR_LIMB_LLEG : 0 ) | ( gore & VRX_GB_RLEG ? HR_LIMB_RLEG : 0 ),
