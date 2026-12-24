@@ -155,6 +155,41 @@ static int R_CullModel( mdsHeader_t *header, trRefEntity_t *ent ) {
 
 	radScale = 1.0f;
 
+	// RealRTCW-VR: a ragdoll's bones are not where the animation frame puts them, so the
+	// frame's sphere and box can sit away from the body (a corpse lying at your feet was
+	// culled when you looked straight down at it, all but the head, which is an md3 on its
+	// tag). Cull against a box round the bones the ragdoll actually draws instead.
+	if ( ent->e.ragdollBones && ent->e.ragdollMagic == RAGDOLL_MAGIC && header->numBones > 0 ) {
+		const float pad = 24.0f;    // flesh round the bones, hands, feet, the neck
+		const float *b;
+
+		b = ent->e.ragdollBones;
+		VectorCopy( b + 9, bounds[0] );
+		VectorCopy( b + 9, bounds[1] );
+		for ( i = 1; i < header->numBones; i++ ) {
+			b = ent->e.ragdollBones + i * 12;
+			AddPointToBounds( b + 9, bounds[0], bounds[1] );
+		}
+		for ( i = 0; i < 3; i++ ) {
+			bounds[0][i] -= pad;
+			bounds[1][i] += pad;
+		}
+
+		switch ( R_CullLocalBox( bounds ) )
+		{
+		case CULL_IN:
+			tr.pc.c_box_cull_md3_in++;
+			return CULL_IN;
+		case CULL_CLIP:
+			tr.pc.c_box_cull_md3_clip++;
+			return CULL_CLIP;
+		case CULL_OUT:
+		default:
+			tr.pc.c_box_cull_md3_out++;
+			return CULL_OUT;
+		}
+	}
+
 	if ( ent->e.nonNormalizedAxes ) {
 		cullSphere = qfalse;    // by defalut, cull bounding sphere ONLY if this is not an upscaled entity
 
