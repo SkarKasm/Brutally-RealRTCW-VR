@@ -1,4 +1,4 @@
-Brutally RealRTCW VR for standalone Quest 3 / 3S, version 0.19 (test build)
+Brutally RealRTCW VR for standalone Quest 3 / 3S, version 0.20 (test build)
 ===========================================================================
 
 The PC mod running on the headset itself, no PC or cable needed while you play.
@@ -16,6 +16,17 @@ If the game slows down in big fights, set Gore detail to Medium or Low in the la
 settings, or turn the hit reactions off with the extra console command
 +set vr_activeRagdolls 0
 or RealBlood's runs off with +set vr_bloodRuns 0
+
+New in 0.20:
+  - A jaw that's shot off falls to the floor. Shot off next to a wall or with the head on the
+    floor, it used to hang in the air where it came off.
+  - Working the Mosin Nagant's bolt no longer drags its clip back through the rifle. If the
+    rifle's bolt is its own part, the bolt moves; if not, nothing moves while the hand works
+    it. The console command  vrweapparts  lists the held gun's parts, and  vr_boltPart <n>
+    picks the part drawn as the bolt by hand (-2, the default: worked out by itself).
+  - The launcher shows this build's version.
+  - When the game crashes, it now writes where: crash-backtrace.txt in the game folder on the
+    headset (next to crashlog.txt, the console's last lines). Both help find the cause.
 
 New in 0.19:
   - Men catch their falls. Going down, a man looks where he will land and, just before he

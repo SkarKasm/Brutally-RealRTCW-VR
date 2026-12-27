@@ -25,6 +25,11 @@ This file is part of RealRTCW-VR, licensed under the GNU GPL v3 or later.
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdint.h>
+#include <dlfcn.h>
+#include <ucontext.h>
 #include <android/log.h>
 
 #ifdef USE_LOCAL_HEADERS
@@ -201,6 +206,143 @@ const char *Sys_Android_BasePath( void ) {
 
 const char *Sys_Android_HomePath( void ) {
 	return androidHome;
+}
+
+/*
+=================
+Sys_Android_InstallCrashHandler
+
+Quest: where a crash happened. The game's own handler (sys_main.c Sys_SigHandler) only saves
+the console's last lines (crashlog.txt in the game folder) and quits, so Android writes no
+backtrace of its own. Before that, this writes the signal, the address and the chain of calls
+(each as library + offset, to look up in the unstripped build) to
+/sdcard/BrutallyRealRTCW/game/crash-backtrace.txt and to logcat (tag BRRTCW). It runs on its
+own stack, so a stack overflow is caught too.
+=================
+*/
+static void ( *androidGameHandler )( int );
+static char androidCrashPath[512];
+
+static void Android_Put( int fd, const char *s ) {
+	size_t n = strlen( s );
+	if ( fd >= 0 ) {
+		ssize_t w = write( fd, s, n );
+		(void)w;
+	}
+}
+
+static void Android_PutHex( char *buf, size_t size, uintptr_t v ) {
+	static const char hex[] = "0123456789abcdef";
+	char tmp[2 + 16 + 1];
+	int i = 0, j;
+	if ( size < 20 ) {
+		return;
+	}
+	tmp[i++] = '0';
+	tmp[i++] = 'x';
+	for ( j = (int)( sizeof( uintptr_t ) * 2 ) - 1; j >= 0; j-- ) {
+		tmp[i++] = hex[( v >> ( j * 4 ) ) & 15];
+	}
+	tmp[i] = 0;
+	memcpy( buf, tmp, i + 1 );
+}
+
+static void Android_Frame( int fd, int n, uintptr_t pc ) {
+	char line[700], num[24], off[24];
+	Dl_info info;
+
+	memset( &info, 0, sizeof( info ) );
+	Com_sprintf( num, sizeof( num ), "#%02d ", n );
+	if ( pc && dladdr( (void *)pc, &info ) && info.dli_fname ) {
+		const char *lib = strrchr( info.dli_fname, '/' );
+		Android_PutHex( off, sizeof( off ), pc - (uintptr_t)info.dli_fbase );
+		Com_sprintf( line, sizeof( line ), "%s%s %s", num, lib ? lib + 1 : info.dli_fname, off );
+		if ( info.dli_sname ) {
+			char sym[24];
+			Android_PutHex( sym, sizeof( sym ), pc - (uintptr_t)info.dli_saddr );
+			Q_strcat( line, sizeof( line ), va( " (%s+%s)", info.dli_sname, sym ) );
+		}
+	} else {
+		Android_PutHex( off, sizeof( off ), pc );
+		Com_sprintf( line, sizeof( line ), "%s? %s", num, off );
+	}
+	__android_log_print( ANDROID_LOG_FATAL, "BRRTCW", "%s", line );
+	Q_strcat( line, sizeof( line ), "\n" );
+	Android_Put( fd, line );
+}
+
+static void Android_CrashHandler( int sig, siginfo_t *si, void *ctx ) {
+	static volatile sig_atomic_t inside;
+	ucontext_t *uc = (ucontext_t *)ctx;
+	char line[256], addr[24];
+	int fd = -1, n = 0;
+
+	if ( !inside ) {
+		inside = 1;
+		if ( androidCrashPath[0] ) {
+			fd = open( androidCrashPath, O_CREAT | O_TRUNC | O_WRONLY, 0644 );
+		}
+		Android_PutHex( addr, sizeof( addr ), si ? (uintptr_t)si->si_addr : 0 );
+		Com_sprintf( line, sizeof( line ), "Brutally RealRTCW VR crashed: signal %d (code %d) at address %s\n",
+					 sig, si ? si->si_code : 0, addr );
+		__android_log_print( ANDROID_LOG_FATAL, "BRRTCW", "%s", line );
+		Android_Put( fd, line );
+		Android_Put( fd, "map: " );
+		Android_Put( fd, Cvar_VariableString( "mapname" ) );
+		Android_Put( fd, "   game folder: " );
+		Android_Put( fd, Cvar_VariableString( "fs_game" ) );
+		Android_Put( fd, "\nLook the offsets up in the unstripped lib*.so of the same build (llvm-symbolizer / addr2line -e).\n" );
+#if defined( __aarch64__ )
+		if ( uc ) {
+			uintptr_t fp = (uintptr_t)uc->uc_mcontext.regs[29], prev = 0;
+			Android_Frame( fd, n++, (uintptr_t)uc->uc_mcontext.pc );
+			Android_Frame( fd, n++, (uintptr_t)uc->uc_mcontext.regs[30] );     // lr
+			// the frame records (x29 chain): code is built with frame pointers on arm64
+			while ( n < 64 && fp && !( fp & 15 ) && fp > prev ) {
+				uintptr_t *rec = (uintptr_t *)fp;
+				uintptr_t ret = rec[1];
+				if ( !ret ) {
+					break;
+				}
+				Android_Frame( fd, n++, ret );
+				prev = fp;
+				fp = rec[0];
+			}
+		}
+#else
+		(void)uc;
+#endif
+		if ( fd >= 0 ) {
+			close( fd );
+		}
+	}
+	if ( androidGameHandler ) {
+		androidGameHandler( sig );      // the console's last lines, then quit
+	}
+	signal( sig, SIG_DFL );
+	raise( sig );
+}
+
+void Sys_Android_InstallCrashHandler( void ( *gameHandler )( int ) ) {
+	static const int sigs[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT };
+	static char altStack[128 * 1024];
+	struct sigaction sa;
+	stack_t ss;
+	size_t i;
+
+	androidGameHandler = gameHandler;
+	Com_sprintf( androidCrashPath, sizeof( androidCrashPath ), "%s/crash-backtrace.txt", androidHome );
+	memset( &ss, 0, sizeof( ss ) );
+	ss.ss_sp = altStack;
+	ss.ss_size = sizeof( altStack );
+	sigaltstack( &ss, NULL );
+	memset( &sa, 0, sizeof( sa ) );
+	sa.sa_sigaction = Android_CrashHandler;
+	sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+	sigemptyset( &sa.sa_mask );
+	for ( i = 0; i < ARRAY_LEN( sigs ); i++ ) {
+		sigaction( sigs[i], &sa, NULL );
+	}
 }
 
 #endif // __ANDROID__

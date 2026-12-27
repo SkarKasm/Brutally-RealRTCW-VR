@@ -61,6 +61,11 @@ public class LauncherActivity extends Activity implements LauncherScene.Host {
 		super.onCreate(saved);
 		prefs = getSharedPreferences("launcher", MODE_PRIVATE);
 		try {
+			LauncherScene.setVersion(getPackageManager().getPackageInfo(getPackageName(), 0).versionName);
+		} catch (Throwable t) {
+			Log.w(TAG, "no version name", t);
+		}
+		try {
 			scene = new LauncherScene(this, new File(DATA_DIR));
 			scene.rescan(haveStorage());
 			setContentView(new LauncherView(this));

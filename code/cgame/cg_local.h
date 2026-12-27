@@ -675,6 +675,7 @@ typedef enum {
 
 typedef struct partModel_s {
 	char tagName[MAX_QPATH];
+	char modelName[MAX_QPATH];      // RealRTCW-VR: its file, to tell a bolt from a clip (cg_vr.c)
 	qhandle_t model;
 	qhandle_t skin[3];              // 0: neutral, 1: axis, 2: allied
 } partModel_t;
@@ -2833,6 +2834,7 @@ void        CG_VRX_Downed( centity_t *cent, refEntity_t *body );
 void        CG_VRX_AddLimbs( void );
 void        CG_VRX_TestHit_f( void );
 void        CG_VRX_ShowModel_f( void );
+void        CG_VR_WeaponParts_f( void );
 qboolean    CG_VRX_GoreHead( centity_t *cent, refEntity_t *head );
 qboolean    CG_VRX_HeadSwapped( centity_t *cent );
 void        CG_VRX_AddHeadWounds( int entityNum, refEntity_t *head );

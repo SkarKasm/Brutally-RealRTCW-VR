@@ -701,6 +701,16 @@ static void VRX_JawGib( const refEntity_t *head, const vec3_t shot ) {
 	for ( k = 0; k < 3; k++ ) {
 		VectorMA( l->pos, l->center[k], head->axis[k], l->pos );
 	}
+	{
+		// out from the middle of the head to where the jaw was: stopped short of a wall or
+		// the floor it would start in (CG_VRX_AddLimbs)
+		static const vec3_t mins = { -3, -3, -3 }, maxs = { 3, 3, 3 };
+		trace_t tr;
+		CG_Trace( &tr, head->origin, mins, maxs, l->pos, -1, CONTENTS_SOLID );
+		if ( !tr.startsolid && tr.fraction < 1 ) {
+			VectorCopy( tr.endpos, l->pos );
+		}
+	}
 	VectorScale( shot, 170, l->vel );
 	l->vel[0] += crandom() * 50;
 	l->vel[1] += crandom() * 50;
@@ -773,8 +783,20 @@ void CG_VRX_AddLimbs( void ) {
 			l->vel[2] -= 800 * dt;
 			VectorMA( l->pos, dt, l->vel, end );
 			CG_Trace( &tr, l->pos, mins, maxs, end, -1, CONTENTS_SOLID );
+			if ( tr.startsolid ) {
+				// its box starts in a wall or the floor (a jaw shot off next to one, a head
+				// lying on the floor): a trace from there never leaves the spot, and it hung in
+				// the air where it came off. The point alone, then, and if even that's inside,
+				// it moves on with nothing in its way until it's out
+				CG_Trace( &tr, l->pos, NULL, NULL, end, -1, CONTENTS_SOLID );
+				if ( tr.startsolid ) {
+					memset( &tr, 0, sizeof( tr ) );
+					tr.fraction = 1.0f;
+					VectorCopy( end, tr.endpos );
+				}
+			}
 			VectorCopy( tr.endpos, l->pos );
-			if ( tr.fraction < 1 ) {
+			if ( tr.fraction < 1 && !tr.startsolid ) {
 				float into = DotProduct( l->vel, tr.plane.normal );
 				VectorMA( l->vel, -1.6f * into, tr.plane.normal, l->vel );
 				VectorScale( l->vel, 0.45f, l->vel );

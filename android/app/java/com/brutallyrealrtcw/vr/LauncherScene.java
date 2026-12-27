@@ -42,7 +42,20 @@ import java.util.zip.ZipFile;
 
 final class LauncherScene {
 	static final int CW = 1280, CH = 720;
-	static final String BUILD = "December 13 Quest build";
+	// the version shown in the corner: the APK's own (AndroidManifest versionName), set by
+	// LauncherActivity, so it can't be left behind when the version goes up
+	static String BUILD = "Quest build";
+
+	static void setVersion(String versionName) {
+		if (versionName == null || versionName.isEmpty()) return;
+		String v = versionName, kind = "";
+		int dash = v.indexOf('-');
+		if (dash > 0) {
+			if (v.contains("test")) kind = " (test)";
+			v = v.substring(0, dash);
+		}
+		BUILD = "Quest build " + v + kind;
+	}
 
 	/** What the scene needs from the platform. */
 	interface Host {

@@ -43,6 +43,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 void Sys_Android_Init( void );
 const char *Sys_Android_BasePath( void );
 const char *Sys_Android_HomePath( void );
+void Sys_Android_InstallCrashHandler( void ( *gameHandler )( int ) );
 #endif
 #endif
 
@@ -793,6 +794,9 @@ int main( int argc, char **argv )
 	signal( SIGSEGV, Sys_SigHandler );
 	signal( SIGTERM, Sys_SigHandler );
 	signal( SIGINT, Sys_SigHandler );
+#if defined( __ANDROID__ ) && !defined( DEDICATED )
+	Sys_Android_InstallCrashHandler( Sys_SigHandler );     // a backtrace first (sys_android.c)
+#endif
 
 	while( 1 )
 	{
