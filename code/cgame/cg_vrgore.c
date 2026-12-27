@@ -307,6 +307,11 @@ static void VRG_LoadSkeleton( void ) {
 CG_VRGore_Init / CG_VRGore_Shutdown
 =================
 */
+// called first in CG_Init (cg_main.c): the heads noted on the last map are gone with it
+void CG_VRGore_NewLoad( void ) {
+	memset( vrgHeadNames, 0, sizeof( vrgHeadNames ) );
+}
+
 void CG_VRGore_Init( void ) {
 	Gore_Shutdown();
 	memset( vrgModels, 0, sizeof( vrgModels ) );

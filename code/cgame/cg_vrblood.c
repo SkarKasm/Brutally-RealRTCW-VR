@@ -178,8 +178,13 @@ static void VRP_Frame( void ) {
 }
 
 static void VRB_Shaders( void ) {
+	static int gen;
 	int k;
 
+	if ( gen != cg_vrLoadGen ) {
+		gen = cg_vrLoadGen;
+		vrbDots[0] = 0;
+	}
 	if ( !vrbDots[0] ) {
 		for ( k = 0; k < 5; k++ ) {
 			vrbDots[k] = trap_R_RegisterShader( va( "blood_dot%i", k + 1 ) );
@@ -927,6 +932,11 @@ static vmCvar_t vr_bloodRunsCvar;
 static qboolean vrwRegistered;
 
 static qboolean VRW_On( void ) {
+	static int gen;
+	if ( gen != cg_vrLoadGen ) {
+		gen = cg_vrLoadGen;
+		vrwRegistered = qfalse;
+	}
 	if ( !vrwRegistered ) {
 		trap_Cvar_Register( &vr_bloodRunsCvar, "vr_bloodRuns", "1", CVAR_ARCHIVE );
 		vrwRegistered = qtrue;

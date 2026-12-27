@@ -1,4 +1,4 @@
-Brutally RealRTCW VR for standalone Quest 3 / 3S, version 0.20 (test build)
+Brutally RealRTCW VR for standalone Quest 3 / 3S, version 0.21 (test build)
 ===========================================================================
 
 The PC mod running on the headset itself, no PC or cable needed while you play.
@@ -16,6 +16,15 @@ If the game slows down in big fights, set Gore detail to Medium or Low in the la
 settings, or turn the hit reactions off with the extra console command
 +set vr_activeRagdolls 0
 or RealBlood's runs off with +set vr_bloodRuns 0
+
+New in 0.21 (looking for the three crashes: in Dark Army Uprising, Cursed Sands and Trondheim):
+  - An animation frame a model doesn't have no longer reads past the model's data: it is drawn
+    with its first frame instead. A campaign's own models, and poses this mod builds on them,
+    could ask for one.
+  - Everything the mod keeps about bodies, heads, limbs and models starts fresh on each map.
+    On the headset the game's code may stay loaded from one map to the next (on the PC it is
+    always loaded fresh), and what it kept pointed at the last map's models. If that happens,
+    the console says "the game module stayed loaded from the last map".
 
 New in 0.20:
   - A jaw that's shot off falls to the floor. Shot off next to a wall or with the head on the

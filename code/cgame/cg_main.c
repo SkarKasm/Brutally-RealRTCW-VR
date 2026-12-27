@@ -2894,8 +2894,23 @@ Called after every level change or subsystem restart
 Will perform callbacks to make the loading info screen update.
 =================
 */
+int cg_vrLoadGen;       // RealRTCW-VR: goes up with each CG_Init (cached model and shader handles check it)
+
 void CG_Init( int serverMessageNum, int serverCommandSequence ) {
 	const char  *s;
+
+	// RealRTCW-VR: on the Quest the game module may stay loaded from the last map (Android
+	// need not unload it), so what it kept would point at the last map's models; on the PC
+	// it starts fresh each time. Everything ours is started fresh here either way.
+	{
+		static int loads;
+		if ( ++loads > 1 ) {
+			CG_Printf( "VR: the game module stayed loaded from the last map (load %d); its VR state is cleared\n", loads );
+		}
+		cg_vrLoadGen++;
+		CG_VRX_NewLoad();
+		CG_VRGore_NewLoad();
+	}
 
 	// clear everything
 	memset( &cgs, 0, sizeof( cgs ) );
