@@ -299,8 +299,11 @@ static vrSkel_t *VRX_Skel( refEntity_t *body, float *pose ) {
 	if ( n <= 0 ) {
 		return NULL;
 	}
-	if ( sk ) {
+	if ( sk && sk->n == n ) {
 		return sk;
+	}
+	if ( sk ) {
+		sk->n = 0;      // another model under that handle now: its skeleton again, below
 	}
 	sk = &vrSkels[vrSkelNext];
 	vrSkelNext = ( vrSkelNext + 1 ) % VRX_MAX_SKELS;
@@ -880,8 +883,13 @@ static float VRX_LimbBone( int limb ) {
 // the limb flying off (RTCW's own gibs)
 static void VRX_LimbGib( vrWound_t *w, centity_t *cent, const vec3_t at, const vec3_t along ) {
 	static qhandle_t arm, leg;
+	static int gen;
 	vec3_t vel, ang;
 
+	if ( gen != cg_vrLoadGen ) {
+		gen = cg_vrLoadGen;
+		arm = leg = 0;
+	}
 	if ( !arm ) {
 		arm = trap_R_RegisterModel( "models/gibs/forearm.mdc" );
 		leg = trap_R_RegisterModel( "models/gibs/leg.mdc" );
@@ -1202,7 +1210,12 @@ typedef struct {
 
 static vrxCrypt_t *VRX_CryptModels( void ) {
 	static vrxCrypt_t m;
+	static int gen;
 
+	if ( gen != cg_vrLoadGen ) {
+		gen = cg_vrLoadGen;
+		memset( &m, 0, sizeof( m ) );     // (the last map's handles)
+	}
 	if ( !m.registered ) {
 		m.registered = qtrue;
 		m.cap = trap_R_RegisterModel( "models/vr_gore/flesh_cap.md3" );
@@ -1872,6 +1885,7 @@ static void VRX_AddBodyWounds( centity_t *cent, refEntity_t *body, vrSkel_t *sk,
 							   float holes[][12], int numHoles ) {
 	static float buf[MAX_CLIENTS][VRX_BODYWOUND_SETS][VRX_MAX_BONES * 12 + VRX_CUT_FLOATS + 2 + VRX_MAX_WOUNDS * 12 + VRX_OV_ROOM];
 	static qhandle_t shaders[VRX_BODYWOUND_SETS];
+	static int gen;
 	union { float f; int i; } magic;
 	refEntity_t ov;
 	float *b;
@@ -1879,6 +1893,10 @@ static void VRX_AddBodyWounds( centity_t *cent, refEntity_t *body, vrSkel_t *sk,
 
 	if ( !numHoles || n < 0 || n >= MAX_CLIENTS || sk->n > VRX_MAX_BONES ) {
 		return;
+	}
+	if ( gen != cg_vrLoadGen ) {
+		gen = cg_vrLoadGen;
+		memset( shaders, 0, sizeof( shaders ) );
 	}
 	if ( !shaders[0] ) {
 		for ( set = 0; set < VRX_BODYWOUND_SETS; set++ ) {
@@ -2219,6 +2237,7 @@ static void VRX_DrawStains( vrStained_t *st, centity_t *cent, refEntity_t *body,
 							vec3_t bAxis[][3], vec3_t bPos[] ) {
 	static float buf[MAX_CLIENTS][VRX_STAIN_SETS * VRX_STAIN_SET_FLOATS];
 	static qhandle_t shaders[VRX_STAIN_SETS];
+	static int gen;
 	static const int picture[VRX_STAIN_SETS] = { VRD_SOAK, VRD_RUN, 0 };
 	float marks[VRX_STAIN_SETS][VRX_MAX_SPLATS][12], dt;
 	int count[VRX_STAIN_SETS] = { 0, 0, 0 }, room[VRX_STAIN_SETS], i, k, set, n = cent->currentState.number;
@@ -2227,6 +2246,10 @@ static void VRX_DrawStains( vrStained_t *st, centity_t *cent, refEntity_t *body,
 	VRX_StainsLand( st, sk, bAxis, bPos );
 	if ( n < 0 || n >= MAX_CLIENTS || sk->n > VRX_MAX_BONES || !st->num ) {
 		return;
+	}
+	if ( gen != cg_vrLoadGen ) {
+		gen = cg_vrLoadGen;
+		memset( shaders, 0, sizeof( shaders ) );
 	}
 	if ( !shaders[0] ) {
 		shaders[0] = trap_R_RegisterShader( "vr_gorebloodsoak" );
@@ -3586,6 +3609,7 @@ static float vrxPoolSpin[MAX_CLIENTS];
 
 void CG_VRX_BloodPool( centity_t *cent, refEntity_t *body ) {
 	static qhandle_t shader;
+	static int gen;
 	static float pose[VRX_MAX_BONES * 12];
 	int n = cent->currentState.number, bits, b;
 	vrSkel_t *sk;
@@ -3608,6 +3632,10 @@ void CG_VRX_BloodPool( centity_t *cent, refEntity_t *body ) {
 	}
 	if ( cg.time < vrxPoolStart[n] ) {
 		return;
+	}
+	if ( gen != cg_vrLoadGen ) {
+		gen = cg_vrLoadGen;
+		shader = 0;
 	}
 	if ( !shader ) {
 		shader = trap_R_RegisterShader( "vr_bloodpool" );
@@ -3847,4 +3875,37 @@ const float *CG_VRX_GetUpPose( centity_t *cent, refEntity_t *body, int which ) {
 	VRX_AimAt( pose, sk, b[LFA], b[LHAND], at, 1 );
 	pose[sk->n * 12] = 0;      // nothing after the pose (no cut, CG_VRX_Dismember)
 	return pose;
+}
+
+/*
+=================
+CG_VRX_NewLoad
+
+Called first in CG_Init: everything kept here about bodies, heads, limbs and models, cleared,
+as when the module is loaded fresh (cg_main.c).
+=================
+*/
+void CG_VRX_NewLoad( void ) {
+	memset( vrWounded, 0, sizeof( vrWounded ) );
+	memset( vrStained, 0, sizeof( vrStained ) );
+	memset( vrSkels, 0, sizeof( vrSkels ) );
+	vrSkelNext = 0;
+	memset( vrWoundShaders, 0, sizeof( vrWoundShaders ) );
+	vrGutsModel = 0;
+	memset( vrxPoses, 0, sizeof( vrxPoses ) );
+	memset( vrLimbs, 0, sizeof( vrLimbs ) );
+	vrLimbNext = 0;
+	vrShowModel = 0;
+	memset( vrHeads, 0, sizeof( vrHeads ) );
+	memset( vrxDownStyle, 0, sizeof( vrxDownStyle ) );
+	memset( vrxGoreBits, 0, sizeof( vrxGoreBits ) );
+	memset( vrxGoreHigh, 0, sizeof( vrxGoreHigh ) );
+	memset( vrxDecapAsked, 0, sizeof( vrxDecapAsked ) );
+	memset( vrxGroinTime, 0, sizeof( vrxGroinTime ) );
+	memset( vrxMarkerSeen, 0, sizeof( vrxMarkerSeen ) );
+	memset( vrxKnifeCut, 0, sizeof( vrxKnifeCut ) );
+	memset( vrxGaveUp, 0, sizeof( vrxGaveUp ) );
+	memset( vrxWentDown, 0, sizeof( vrxWentDown ) );
+	memset( vrxPoolStart, 0, sizeof( vrxPoolStart ) );
+	memset( vrxPoolSpin, 0, sizeof( vrxPoolSpin ) );
 }

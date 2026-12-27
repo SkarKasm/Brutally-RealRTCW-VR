@@ -921,7 +921,13 @@ their wrist (models/vr/rhand_<gun>.md3, misc/vr/vr_rifle_hands.py), drawn with t
 static qhandle_t CG_VR_RifleHandModel( int weapon ) {
 	static qhandle_t models[WP_NUM_WEAPONS];
 	static qboolean tried[WP_NUM_WEAPONS];
+	static int gen;
 	char base[MAX_QPATH];
+
+	if ( gen != cg_vrLoadGen ) {
+		gen = cg_vrLoadGen;
+		memset( tried, 0, sizeof( tried ) );
+	}
 
 	if ( weapon <= WP_NONE || weapon >= WP_NUM_WEAPONS ) {
 		return 0;

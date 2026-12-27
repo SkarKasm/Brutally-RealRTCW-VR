@@ -368,6 +368,14 @@ void R_AddAnimSurfaces( trRefEntity_t *ent ) {
 
 	header = tr.currentModel->mds;
 
+	// RealRTCW-VR: frames the model doesn't have, drawn as its first (R_CalcBones)
+	if ( header->numFrames > 0 ) {
+		if ( ent->e.frame < 0 || ent->e.frame >= header->numFrames ) ent->e.frame = 0;
+		if ( ent->e.oldframe < 0 || ent->e.oldframe >= header->numFrames ) ent->e.oldframe = 0;
+		if ( ent->e.torsoFrame < 0 || ent->e.torsoFrame >= header->numFrames ) ent->e.torsoFrame = 0;
+		if ( ent->e.oldTorsoFrame < 0 || ent->e.oldTorsoFrame >= header->numFrames ) ent->e.oldTorsoFrame = 0;
+	}
+
 	//
 	// cull the entire model if merged bounding box of both frames
 	// is outside the view frustum.
@@ -913,6 +921,22 @@ void R_CalcBones( mdsHeader_t *header, const refEntity_t *refent, int *boneList,
 	int i;
 	int     *boneRefs;
 	float torsoWeight;
+
+	// RealRTCW-VR: an animation frame the model doesn't have (a campaign's model with fewer
+	// frames than the animation asks for, or a pose of ours built on another model's frames)
+	// would read past the model's data: the first frame instead, as the MDR path does
+	if ( header->numFrames > 0 &&
+		 ( refent->frame < 0 || refent->frame >= header->numFrames || refent->oldframe < 0 || refent->oldframe >= header->numFrames ||
+		   refent->torsoFrame < 0 || refent->torsoFrame >= header->numFrames ||
+		   refent->oldTorsoFrame < 0 || refent->oldTorsoFrame >= header->numFrames ) ) {
+		static refEntity_t fixed;
+		fixed = *refent;
+		if ( fixed.frame < 0 || fixed.frame >= header->numFrames ) fixed.frame = 0;
+		if ( fixed.oldframe < 0 || fixed.oldframe >= header->numFrames ) fixed.oldframe = 0;
+		if ( fixed.torsoFrame < 0 || fixed.torsoFrame >= header->numFrames ) fixed.torsoFrame = 0;
+		if ( fixed.oldTorsoFrame < 0 || fixed.oldTorsoFrame >= header->numFrames ) fixed.oldTorsoFrame = 0;
+		refent = &fixed;
+	}
 
 	//
 	// if the entity has changed since the last time the bones were built, reset them

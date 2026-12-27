@@ -758,8 +758,14 @@ void CG_Ragdoll_Remember( centity_t *cent, refEntity_t *body ) {
 		static char names[RD_MAX_BONES * 32];
 		static float scratch[RD_MAX_BONES * 12];
 		static qhandle_t countedModel[8];
-		static int counted[8], next;
+		static int counted[8], next, gen;
 		int k, c;
+
+		if ( gen != cg_vrLoadGen ) {
+			gen = cg_vrLoadGen;
+			memset( countedModel, 0, sizeof( countedModel ) );
+			next = 0;
+		}
 
 		for ( c = 0; c < 8 && countedModel[c] != body->hModel; c++ ) {
 		}
