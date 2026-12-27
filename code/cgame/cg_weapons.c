@@ -1346,6 +1346,7 @@ static qboolean CG_RW_ParseWeaponLinkPart( int handle, weaponInfo_t *weaponInfo,
 				return CG_RW_ParseError( handle, "expected model filename" );
 			} else {
 				partModel->model = trap_R_RegisterModel( filename );
+				Q_strncpyz( partModel->modelName, filename, sizeof( partModel->modelName ) );
 			}
 		} else if ( !Q_stricmp( token.string, "skin" ) ) {
 			if ( !PC_String_ParseNoAlloc( handle, filename, sizeof( filename ) ) ) {

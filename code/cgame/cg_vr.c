@@ -33,6 +33,7 @@ static vmCvar_t vr_emptySwitch;
 
 static qboolean CG_VR_OneHanded( int weapon );
 static vmCvar_t vr_predictHits;
+static vmCvar_t vr_boltPart;        // the part a bolt action's bolt is (-2: worked out, -1: none drawn moving)
 
 /*
 =================
@@ -98,6 +99,7 @@ void CG_VR_Init( void ) {
 	trap_Cvar_Register( &vr_inspect, "vr_inspect", "0", 0 );
 	trap_Cvar_Register( &vr_emptySwitch, "vr_emptySwitch", "0", CVAR_ARCHIVE );
 	trap_Cvar_Register( &vr_predictHits, "vr_predictHits", "1", CVAR_ARCHIVE );
+	trap_Cvar_Register( &vr_boltPart, "vr_boltPart", "-2", 0 );
 
 	// built by misc/vr/make_vr_assets.py into main/z_vr_assets.pk3
 	cgvr.handModel[VR_HAND_LEFT] = trap_R_RegisterModel( "models/vr/hand_l.md3" );
@@ -1436,6 +1438,87 @@ static qboolean CG_VR_RevolverOpen( int part, refEntity_t *parent, refEntity_t *
 	return qtrue;
 }
 
+/*
+=================
+CG_VR_ChargePart
+
+The part drawn moving when the slide / bolt is worked. The measurement (make_vr_assets.py)
+takes the piece that slides furthest back in the reload and fire animations, and for
+RealRTCW's Mosin Nagant that is the stripper clip (part 3), which was then dragged back
+through the gun when its bolt was pulled. For a bolt action, a part whose file names a clip,
+a round or the magazine is never taken: the part whose file names the bolt is, or none (the
+hand still works the bolt, the clip stays put). vr_boltPart sets it by hand (-2: this way).
+=================
+*/
+static qboolean CG_VR_NameHas( const char *name, const char *const *words ) {
+	char low[MAX_QPATH];
+	int i;
+
+	Q_strncpyz( low, name, sizeof( low ) );
+	Q_strlwr( low );
+	for ( i = 0; words[i]; i++ ) {
+		if ( strstr( low, words[i] ) ) {
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
+static const char *const vrClipWords[] = { "clip", "ammo", "bullet", "round", "strip", "cartridge", "mag", "shell", NULL };
+static const char *const vrBoltWords[] = { "bolt", NULL };
+
+static int CG_VR_ChargePart( int weapon, int measured ) {
+	weaponInfo_t *wi;
+	int i;
+
+	if ( BG_VR_ReloadClass( weapon ) != VRR_BOLT || weapon <= WP_NONE || weapon >= WP_NUM_WEAPONS ) {
+		return measured;
+	}
+	trap_Cvar_Update( &vr_boltPart );
+	if ( vr_boltPart.integer >= -1 ) {
+		return vr_boltPart.integer < W_MAX_PARTS ? vr_boltPart.integer : -1;
+	}
+	wi = &cg_weapons[weapon];
+	if ( measured >= 0 && measured < W_MAX_PARTS ) {
+		const char *name = wi->partModels[W_FP_MODEL][measured].modelName;
+		qboolean clip = name[0] && CG_VR_NameHas( name, vrClipWords ) && !CG_VR_NameHas( name, vrBoltWords );
+		// RealRTCW's Mosin Nagant: its measured part 3 is the clip, whatever its file is called
+		if ( weapon == WP_MOSIN && !cg_vanilla_guns.integer && measured == 3 && !CG_VR_NameHas( name, vrBoltWords ) ) {
+			clip = qtrue;
+		}
+		if ( !clip ) {
+			return measured;
+		}
+	}
+	for ( i = 0; i < W_MAX_PARTS; i++ ) {
+		const char *name = wi->partModels[W_FP_MODEL][i].modelName;
+		if ( wi->partModels[W_FP_MODEL][i].model && name[0] && CG_VR_NameHas( name, vrBoltWords ) ) {
+			return i;
+		}
+	}
+	return measured >= 0 ? -1 : measured;
+}
+
+// "vrweapparts": the held gun's first person parts, the ones taken for its magazine and bolt
+void CG_VR_WeaponParts_f( void ) {
+	int weapon = cg.predictedPlayerState.weapon, i;
+	vrWeaponGeom_t geom;
+	weaponInfo_t *wi;
+
+	if ( weapon <= WP_NONE || weapon >= WP_NUM_WEAPONS ) {
+		return;
+	}
+	wi = &cg_weapons[weapon];
+	CG_VR_Geom( weapon, &geom );
+	CG_Printf( "weapon %d: magazine part %d, slide / bolt part %d measured, %d drawn moving\n",
+			   weapon, geom.magPart, geom.chargePart, CG_VR_ChargePart( weapon, geom.chargePart ) );
+	for ( i = 0; i < W_MAX_PARTS; i++ ) {
+		if ( wi->partModels[W_FP_MODEL][i].model ) {
+			CG_Printf( "  part %d: %s on %s\n", i, wi->partModels[W_FP_MODEL][i].modelName, wi->partModels[W_FP_MODEL][i].tagName );
+		}
+	}
+}
+
 qboolean CG_VR_WeaponPart( int weapon, int part, refEntity_t *parent, refEntity_t *ent ) {
 	vrWeaponGeom_t geom;
 	vec3_t dir;
@@ -1470,6 +1553,7 @@ qboolean CG_VR_WeaponPart( int weapon, int part, refEntity_t *parent, refEntity_
 	}
 	CG_VR_Geom( weapon, &geom );
 	cls = BG_VR_ReloadClass( weapon );
+	geom.chargePart = CG_VR_ChargePart( weapon, geom.chargePart );
 
 	if ( part == geom.magPart ) {
 		// how the magazine sits in the gun, for drawing it in the hand / falling out; both

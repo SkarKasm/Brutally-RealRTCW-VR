@@ -819,6 +819,7 @@ static consoleCommand_t commands[] = {
 	{ "vrposedump", CG_VRX_PoseDump_f },
 	{ "vrtesthit", CG_VRX_TestHit_f },       // RealRTCW-VR test aid
 	{ "vrshowmodel", CG_VRX_ShowModel_f },   // RealRTCW-VR test aid
+	{ "vrweapparts", CG_VR_WeaponParts_f },  // RealRTCW-VR: the held gun's parts (which is the bolt)
 	{ "handtweak", CG_VR_HandTweak_f },     // RealRTCW-VR hand alignment (cg_vrhandtweak.c)
 	{ "handtweak_part", CG_VR_HandTweakPart_f },
 	{ "handtweak_nudge", CG_VR_HandTweakNudge_f },
