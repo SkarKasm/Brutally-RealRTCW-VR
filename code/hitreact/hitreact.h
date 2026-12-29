@@ -145,11 +145,13 @@ void        HRP_MoverHide( int mover );
 int         HRP_CreateRagdoll( const hrpPart_t *parts, int numParts, const unsigned char *noCollide );
 void        HRP_DestroyRagdoll( int rd );
 void        HRP_RagdollPose( int rd, float *pos, float *axis );    // per part: pos[3] and axis[9]
+int         HRP_RagdollTear( int rd, int part );    // that part comes off the one it hangs from, with all that hangs from it (0: it had already)
 void        HRP_RagdollMove( int rd, const float *delta );         // everything moved, velocities kept
 void        HRP_RagdollSetPose( int rd, const float *pos, const float *axis );     // every part put there, at rest
 void        HRP_RagdollAddVelocity( int rd, int part, const float *vel );     // part -1: all of it
 void        HRP_RagdollAddVelocityAt( int rd, int part, const float *vel, const float *point );
 int         HRP_RagdollAwake( int rd );
+void        HRP_RagdollLoose( int rd, float friction, float restitution, float angularDamping, const float *spin );   // a thing, not a body (spin: radians/s)
 void        HRP_RagdollSleep( int rd );
 void        HRP_RagdollWake( int rd );
 void        HRP_RagdollGrab( int rd, int part, const float *point );  // held at point by a hand
@@ -243,6 +245,7 @@ typedef struct {
 	float       strength;       // the muscles' strength (1)
 	int         maxActive;      // at most this many fight at once (12)
 	int         debug;          // 1: a line for each state change through hrHost_t.print
+	float       armCalm;        // 1: a staggering man's free arm hangs or guards, flails only going over; 0: the old balance arm out to the side
 } hrOptions_t;
 
 typedef struct hrBody_s {
@@ -331,6 +334,7 @@ typedef struct hrBody_s {
 	int         getUpPhase;
 	int         getUpProne;
 	int         getUpAnimated;          // the host's animation is getting him up
+	int         getUpMs;                // ...and takes this long (0: RD_GETUP_MS), set in getUpAnimBegin
 	float       getUpYaw, getUpSitYaw;
 	float       getUpPos[3], getUpAxis[3][3];
 	float       gravK;
@@ -392,6 +396,10 @@ void        HR_Stun( hrBody_t *b );                 // shot and stunned (uses th
 void        HR_KnockDown( hrBody_t *b );            // knocked down
 void        HR_Rehit( hrBody_t *b );                // shot again while stunned
 void        HR_Killed( hrBody_t *b );               // killed while alive in physics (stunned, down, getting up)
+// killed, and the host acts out his death animation through the joints (HRP_RagdollDrive,
+// local space only) while their stiffness fades: none of the library's own death behaviour, no
+// balance help, nothing holding the pelvis up. Also for a body killed while alive in physics.
+void        HR_DieAnimated( hrBody_t *b );
 // staggering, he fights back: holds his gun on point (host space; NULL: stops, his arms go back
 // to clutching and balancing), and each shot he fires kicks it back and up (HR_Recoil)
 void        HR_Aim( hrBody_t *b, const float *point );
@@ -422,6 +430,10 @@ void        HR_GetPartRotation( const hrBody_t *b, int part, float *rot );     /
 void        HR_PartTargetFromBone( const hrBody_t *b, int part, const float *boneAxis, const float *boneAxis0, float *out );
 void        HR_TorsoTargetFromBone( const hrBody_t *b, const float *boneAxis, const float *bonePos,
 									const float *boneAxis0, const float *bonePos0, float *torsoPos, float *torsoAxis );
+
+// every part put where the host's bones have it, at rest (getUpAnimAbort): per part, its bone's world
+// axes (9) and position (3) now, and the same as they were when his body was made. Host space.
+void        HR_BodyFromBones( hrBody_t *b, const float *axis, const float *pos, const float *axis0, const float *pos0 );
 
 // the steps of HR_Living and HR_Frame, for hosts that drive the states themselves
 void        HR_ActiveFrame( hrBody_t *b, const float *origin, int grabbed, int limbsOff, int headOff );

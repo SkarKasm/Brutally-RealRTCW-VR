@@ -869,6 +869,18 @@ void HRP_DestroyRagdoll( int h ) {
 	rd->inUse = false;
 }
 
+int HRP_RagdollTear( int h, int part ) {
+	Ragdoll *rd = GetRagdoll( h );
+
+	if ( !rd || part < 1 || part >= rd->numParts || !rd->joint[part] ) {
+		return 0;
+	}
+	w.system->RemoveConstraint( rd->joint[part] );
+	rd->joint[part] = nullptr;
+	HRP_RagdollWake( h );
+	return 1;
+}
+
 void HRP_RagdollPose( int h, float *pos, float *axis ) {
 	Ragdoll *rd = GetRagdoll( h );
 	int i, k;
@@ -951,6 +963,29 @@ void HRP_RagdollAddVelocityAt( int h, int part, const float *vel, const float *p
 	}
 	if ( mass > 0 ) {
 		BI().AddImpulse( rd->body[part], ToJolt( vel ) * mass, RVec3( ToJolt( point ) ) );
+	}
+}
+
+// a dropped rifle, not flesh and cloth: it slides, bounces a little and keeps its spin
+void HRP_RagdollLoose( int h, float friction, float restitution, float angularDamping, const float *spin ) {
+	Ragdoll *rd = GetRagdoll( h );
+	int i;
+
+	if ( !rd ) {
+		return;
+	}
+	for ( i = 0; i < rd->numParts; i++ ) {
+		BI().SetFriction( rd->body[i], friction );
+		BI().SetRestitution( rd->body[i], restitution );
+		{
+			BodyLockWrite lock( w.system->GetBodyLockInterfaceNoLock(), rd->body[i] );
+			if ( lock.Succeeded() && lock.GetBody().GetMotionPropertiesUnchecked() ) {
+				lock.GetBody().GetMotionPropertiesUnchecked()->SetAngularDamping( angularDamping );
+			}
+		}
+		if ( spin ) {
+			BI().SetAngularVelocity( rd->body[i], Vec3( spin[0], spin[1], spin[2] ) );
+		}
 	}
 }
 
@@ -1606,8 +1641,10 @@ void HRP_RagdollSetPose( int rd, const float *pos, const float *axis ) { (void)r
 void HRP_RagdollAddVelocity( int rd, int part, const float *vel ) { (void)rd; (void)part; (void)vel; }
 void HRP_RagdollAddVelocityAt( int rd, int part, const float *vel, const float *point ) { (void)rd; (void)part; (void)vel; (void)point; }
 int HRP_RagdollAwake( int rd ) { (void)rd; return 0; }
+void HRP_RagdollLoose( int rd, float friction, float restitution, float angularDamping, const float *spin ) { (void)rd; (void)friction; (void)restitution; (void)angularDamping; (void)spin; }
 void HRP_RagdollSleep( int rd ) { (void)rd; }
 void HRP_RagdollWake( int rd ) { (void)rd; }
+int HRP_RagdollTear( int rd, int part ) { (void)rd; (void)part; return 0; }
 void HRP_RagdollGrab( int rd, int part, const float *point ) { (void)rd; (void)part; (void)point; }
 void HRP_RagdollGrabMove( int rd, const float *target, float maxSpeed ) { (void)rd; (void)target; (void)maxSpeed; }
 void HRP_RagdollRelease( int rd ) { (void)rd; }
