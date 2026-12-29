@@ -38,6 +38,7 @@ static vmCvar_t g_bleedOut;      // wounds that bleed him out over time (G_VRX_B
 static vmCvar_t g_surrenderFlee; // a man who gave up makes a run for it (G_VRX_CaptiveFrame)
 static vmCvar_t g_handDisarm;    // a hand shot through: his gun drops, a pistol in the other hand (G_VRX_HandShot)
 static vmCvar_t g_gunShootOut;   // a round into the gun he holds knocks it out of his hands (G_VRX_GunShotOut)
+static vmCvar_t g_organDamage;   // what a round goes through inside him decides (G_VRX_Organs)
 static vmCvar_t g_killCam;       // the kill cam for good kills (G_VRX_KillCam): the cgame shows it, the world waits
 static vmCvar_t g_killCamKills;  // and every this many of the player's kills besides (0: only the good ones)
 static const char *vrxNames[VRX_COUNT] = {
@@ -75,6 +76,13 @@ static int vrxPickupAt[MAX_CLIENTS];        // stooping for it: he has it then
 static void G_VRX_SurvivalTest( void );
 static void G_VRX_CaptiveFrame( void );
 static void G_VRX_KillCamFrame( void );
+static void G_VRX_OrganFrame( void );
+static int G_VRX_Organs( gentity_t *targ, gentity_t *attacker, const vec3_t dir, const vec3_t point, int mod, int take );
+static int vrxOrgans[MAX_CLIENTS];          // what's been shot inside him (VRO_*)
+static int vrxDieAt[MAX_CLIENTS];           // dies of it then (0: no)
+static int vrxDieBy[MAX_CLIENTS], vrxDieMod[MAX_CLIENTS];
+static int vrxDownAt[MAX_CLIENTS];          // goes down then (a pistol round in the liver: fights on a moment)
+static int vrxGurgleAt[MAX_CLIENTS];        // the neck: the next gurgle
 static void G_VRX_KillCam( gentity_t *targ, gentity_t *attacker, const vec3_t dir, const vec3_t point, int mod, qboolean headshot );
 char *AIFunc_AvoidDanger( cast_state_t *cs );      // (ai_cast_funcs.c)
 static int vrxRunAt[MAX_CLIENTS];           // gave up: makes a run for it then (0: never)
@@ -102,6 +110,7 @@ static void G_VRX_Register( void ) {
 	trap_Cvar_Register( &g_handDisarm, "g_handDisarm", "1", CVAR_ARCHIVE );
 	trap_Cvar_Register( &g_gunShootOut, "g_gunShootOut", "1", CVAR_ARCHIVE );
 	trap_Cvar_Register( &g_killCam, "g_killCam", "1", CVAR_ARCHIVE );
+	trap_Cvar_Register( &g_organDamage, "g_organDamage", "1", CVAR_ARCHIVE );
 	trap_Cvar_Register( &g_killCamKills, "g_killCamKills", "7", CVAR_ARCHIVE );
 	vrxRegistered = qtrue;
 }
@@ -133,6 +142,8 @@ void G_VRX_Frame( void ) {
 	trap_Cvar_Update( &g_handDisarm );
 	trap_Cvar_Update( &g_gunShootOut );
 	trap_Cvar_Update( &g_killCam );
+	trap_Cvar_Update( &g_organDamage );
+	G_VRX_OrganFrame();
 	trap_Cvar_Update( &g_killCamKills );
 	G_VRX_CaptiveFrame();
 	G_VRX_KillCamFrame();
@@ -1351,6 +1362,18 @@ int G_VRX_Hit( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker, const
 		 ( G_VRX_HitHeadTop( targ, point ) == 1 || ( headshot && G_VRX_HitHeadTop( targ, point ) < 0 ) ) ) {
 		return targ->health + 50;
 	}
+	// what it went through inside him (g_organDamage): the spine at the neck kills, the heart in a
+	// moment, the throat, both lungs, a rifle round's liver or kidney put him down to die of it
+	if ( targ->client && targ->aiCharacter && targ->health > 0 && take > 0 && point && dir && attacker && attacker->client &&
+		 !attacker->aiCharacter && attacker != targ && G_VRX_BulletMod( mod ) ) {
+		take = G_VRX_Organs( targ, attacker, dir, point, mod, take );
+		if ( take <= 0 ) {
+			return 0;
+		}
+		if ( take > targ->health ) {
+			return take;
+		}
+	}
 	// the downed, writhing on the floor, aren't killed by stray fire: shots from further off
 	// do half, and for the first seconds none can finish him (so he's seen going down); a
 	// blast, or finishing him on purpose (knife, kick, a shot from close by), still does
@@ -2480,6 +2503,10 @@ void G_VRX_Revive( gentity_t *ent ) {
 	vrxPickupAt[n] = 0;
 	vrxRunAt[n] = 0;
 	vrxRunning[n] = 0;
+	vrxOrgans[n] = 0;
+	vrxDieAt[n] = 0;
+	vrxDownAt[n] = 0;
+	vrxGurgleAt[n] = 0;
 	G_VRX_DisarmItemFree( n );
 	ent->r.svFlags &= ~SVF_NOCLIENT;        // (a body that had gone, G_VRX_BodyGone)
 	cs = AICast_GetCastState( n );
@@ -2864,7 +2891,7 @@ static qboolean G_VRX_HandShot( gentity_t *targ, gentity_t *attacker, int hand, 
 	if ( trap_Cvar_VariableIntegerValue( "vr_debug" ) == 9 ) {
 		G_Printf( "VR hands: %i shot through the %s hand\n", n, hand == 2 ? "right" : "left" );
 	}
-	if ( m->s.weapon == 3 ) {
+	if ( ( m->s.weapon & ( VRX_MK_LHAND | VRX_MK_RHAND ) ) == ( VRX_MK_LHAND | VRX_MK_RHAND ) ) {
 		G_VRX_Surrender( targ, cs );        // both: nothing to hold a gun with
 		return qtrue;
 	}
@@ -2878,6 +2905,236 @@ static qboolean G_VRX_HandShot( gentity_t *targ, gentity_t *attacker, int hand, 
 	return qtrue;
 }
 
+
+
+/*
+=================
+G_VRX_Organs (g_organDamage), G_VRX_OrganFrame
+
+Where a player's round goes inside a man, from the skeleton the cgame draws him with (the tight hit
+boxes' points): the organs as balls and the spine as a rod in the frame of his torso. What it went
+through decides, as in MoH Brutal Assault:
+  the spine at the neck (upper back)  dead at once
+  the throat (the neck's vessels)     down for good, no voice any more (gurgles), dead in 15-20 s
+  the heart                           his gun drops, he staggers, dead in 0.5-1.5 s
+  the spine low in the back           down for good, legs gone, dead in 25-60 s
+  both lungs                          down, can't breathe, dead in 36-45 s (one: fights on)
+  the liver or spleen                 a rifle round: down, bleeding out, dead in 60-75 s;
+                                      a pistol's (or a submachine gun's): fights on 3-8 s, then down
+  a kidney                            a rifle round: down, dead in 15-45 s; a pistol's: as the liver
+  the gut                             nothing more than the wound (it bleeds, G_VRX_Bleed)
+A pistol round is the pistols', the submachine guns' and the PPSh's; the rest are rifle rounds.
+Returns the damage the hit still does (more than his health: dead now).
+=================
+*/
+#define VRO_HEART   1
+#define VRO_LLUNG   2
+#define VRO_RLUNG   4
+#define VRO_LIVER   8
+#define VRO_SPLEEN  16
+#define VRO_LKIDNEY 32
+#define VRO_RKIDNEY 64
+#define VRO_GUT     128
+#define VRO_SPINE   256     // low, in the back
+#define VRO_NECKSPINE 512
+#define VRO_THROAT  1024
+
+static qboolean G_VRX_PistolRound( int mod ) {
+	switch ( mod ) {
+	case MOD_LUGER: case MOD_COLT: case MOD_SILENCER: case MOD_AKIMBO: case MOD_REVOLVER:
+	case MOD_MP40: case MOD_THOMPSON: case MOD_STEN: case MOD_PPSH:
+		return qtrue;
+	default:
+		return qfalse;
+	}
+}
+
+static qboolean G_VRX_BodyPoints( gentity_t *e, vec3_t *pt ) {
+	orientation_t or;
+	int g, k;
+
+	for ( g = 0; g < VRB_GROUPS; g++ ) {
+		if ( !trap_GetTag( e->s.number, va( "vrcaps:%i", g ), &or ) ) {
+			return qfalse;
+		}
+		VectorCopy( or.origin, pt[g * 4] );
+		for ( k = 0; k < 3; k++ ) {
+			VectorCopy( or.axis[k], pt[g * 4 + 1 + k] );
+		}
+	}
+	return Distance( pt[VRB_PELVIS], e->r.currentOrigin ) <= 96.0f;
+}
+
+static void G_VRX_DieIn( int n, gentity_t *by, int mod, int lo, int hi ) {
+	int at = level.time + lo + ( hi > lo ? rand() % ( hi - lo ) : 0 );
+
+	if ( !vrxDieAt[n] || at < vrxDieAt[n] ) {
+		vrxDieAt[n] = at;
+		vrxDieBy[n] = by ? by->s.number : ENTITYNUM_WORLD;
+		vrxDieMod[n] = mod;
+	}
+}
+
+static int G_VRX_Organs( gentity_t *targ, gentity_t *attacker, const vec3_t dirIn, const vec3_t point, int mod, int take ) {
+	vec3_t pt[VRB_GROUPS * 4], up, right, fwd, d, start, c, a, b;
+	float L, t;
+	int n = targ->s.number, hit = 0, i;
+	qboolean rifle = !G_VRX_PistolRound( mod ), debug = trap_Cvar_VariableIntegerValue( "vr_debug" ) == 9;
+	static const struct { int bit; float up, side, fwd, r; } balls[] = {
+		{ VRO_HEART,    0.70f, -1.3f,  1.6f, 2.0f },
+		{ VRO_LLUNG,    0.74f, -3.2f,  0.4f, 3.0f },
+		{ VRO_RLUNG,    0.74f,  3.2f,  0.4f, 3.0f },
+		{ VRO_LIVER,    0.50f,  2.6f,  1.4f, 2.6f },
+		{ VRO_SPLEEN,   0.53f, -2.9f,  0.3f, 1.6f },
+		{ VRO_LKIDNEY,  0.42f, -2.2f, -2.2f, 1.5f },
+		{ VRO_RKIDNEY,  0.42f,  2.2f, -2.2f, 1.5f },
+		{ VRO_GUT,      0.25f,  0.0f,  2.0f, 3.4f },
+	};
+
+	if ( !g_organDamage.integer || n <= 0 || n >= MAX_CLIENTS || !VRX_HUMAN_MALE( targ->aiCharacter ) ||
+		 G_VRX_Boss( targ ) || !G_VRX( VRX_REACTIONS ) || !G_VRX_BodyPoints( targ, pt ) ) {
+		return take;
+	}
+	VectorSubtract( pt[VRB_NECK], pt[VRB_PELVIS], up );
+	L = VectorNormalize( up );
+	VectorSubtract( pt[VRB_RTHIGH], pt[VRB_LTHIGH], right );
+	VectorMA( right, -DotProduct( right, up ), up, right );
+	if ( L < 8.0f || VectorNormalize( right ) < 0.1f ) {
+		return take;
+	}
+	CrossProduct( up, right, fwd );     // (as the groin's: his front)
+	VectorCopy( dirIn, d );
+	if ( VectorNormalize( d ) < 0.1f ) {
+		return take;
+	}
+	VectorMA( point, -24.0f, d, start );    // the round's path through him
+
+	for ( i = 0; i < (int)ARRAY_LEN( balls ); i++ ) {
+		VectorMA( pt[VRB_PELVIS], balls[i].up * L, up, c );
+		VectorMA( c, balls[i].side, right, c );
+		VectorMA( c, balls[i].fwd, fwd, c );
+		if ( G_VRX_RayCapsule( start, d, 64.0f, c, c, balls[i].r, &t ) ) {
+			hit |= balls[i].bit;
+		}
+	}
+	// the spine: down his back, low and at the neck
+	VectorMA( pt[VRB_PELVIS], -2.4f, fwd, a );
+	VectorMA( pt[VRB_PELVIS], 0.62f * L, up, b );
+	VectorMA( b, -2.4f, fwd, b );
+	if ( G_VRX_RayCapsule( start, d, 64.0f, a, b, 1.3f, &t ) ) {
+		hit |= VRO_SPINE;
+	}
+	VectorCopy( b, a );
+	VectorMA( pt[VRB_NECK], -1.2f, fwd, b );
+	if ( G_VRX_RayCapsule( start, d, 64.0f, a, b, 1.3f, &t ) ) {
+		hit |= VRO_NECKSPINE;
+	}
+	// the throat: the neck in front of its bone, up to the jaw
+	VectorMA( pt[VRB_NECK], 1.2f, fwd, a );
+	VectorSubtract( pt[VRB_HEAD], pt[VRB_NECK], c );
+	VectorMA( a, 0.6f, c, b );
+	if ( G_VRX_RayCapsule( start, d, 64.0f, a, b, 2.0f, &t ) ) {
+		hit |= VRO_THROAT;
+	}
+	if ( !hit ) {
+		return take;
+	}
+	vrxOrgans[n] |= hit;
+	if ( debug ) {
+		G_Printf( "VR organs: %i hit %x (%s round), now %x\n", n, hit, rifle ? "rifle" : "pistol", vrxOrgans[n] );
+	}
+	if ( hit & VRO_NECKSPINE ) {
+		return targ->health + 50;       // the spine at the neck: dead where he stands
+	}
+	if ( G_VRX_Downed( targ ) ) {
+		// down already: what it went through now only decides how soon
+		if ( hit & ( VRO_HEART | VRO_THROAT ) ) {
+			G_VRX_DieIn( n, attacker, mod, 500, 1500 );
+		}
+		return take;
+	}
+	if ( hit & VRO_THROAT ) {
+		gentity_t *m = G_VRX_Marker( targ, qtrue );
+		m->s.weapon |= VRX_MK_MUTE;     // no voice from him now (cgame), only gurgles
+		vrxGurgleAt[n] = level.time + 300;
+		G_VRX_KnockDown( targ, attacker, VRH_CHEST, qtrue );
+		G_VRX_DieIn( n, attacker, mod, 15000, 20000 );
+		return take < targ->health ? take : targ->health - 1;
+	}
+	if ( hit & VRO_HEART ) {
+		cast_state_t *cs = AICast_GetCastState( n );
+		if ( cs ) {
+			G_VRX_DropWeapon( targ, cs );
+			cs->noAttackTime = level.time + 3600000;
+		}
+		G_VRX_DieIn( n, attacker, mod, 500, 1500 );
+		return take < targ->health ? take : targ->health - 1;
+	}
+	if ( hit & VRO_SPINE ) {
+		G_VRX_KnockDown( targ, attacker, VRH_BELLY, qtrue );
+		G_VRX_DieIn( n, attacker, mod, 25000, 60000 );
+		return take < targ->health ? take : targ->health - 1;
+	}
+	if ( ( vrxOrgans[n] & ( VRO_LLUNG | VRO_RLUNG ) ) == ( VRO_LLUNG | VRO_RLUNG ) ) {
+		G_VRX_KnockDown( targ, attacker, VRH_CHEST, qtrue );
+		G_VRX_DieIn( n, attacker, mod, 36000, 45000 );
+		return take < targ->health ? take : targ->health - 1;
+	}
+	if ( hit & ( VRO_LIVER | VRO_SPLEEN | VRO_LKIDNEY | VRO_RKIDNEY ) ) {
+		if ( rifle ) {
+			G_VRX_KnockDown( targ, attacker, VRH_BELLY, qtrue );
+			if ( hit & ( VRO_LKIDNEY | VRO_RKIDNEY ) ) {
+				G_VRX_DieIn( n, attacker, mod, 15000, 45000 );
+			} else {
+				G_VRX_DieIn( n, attacker, mod, 60000, 75000 );
+			}
+			return take < targ->health ? take : targ->health - 1;
+		}
+		if ( !vrxDownAt[n] ) {
+			vrxDownAt[n] = level.time + 3000 + rand() % 5000;   // the adrenaline: a few seconds more
+			vrxDieBy[n] = attacker->s.number;
+			vrxDieMod[n] = mod;
+		}
+	}
+	return take;
+}
+
+static void G_VRX_OrganFrame( void ) {
+	int n;
+
+	for ( n = 1; n < MAX_CLIENTS && n < level.maxclients; n++ ) {
+		gentity_t *e = &g_entities[n], *by;
+
+		if ( !vrxDieAt[n] && !vrxDownAt[n] && !vrxGurgleAt[n] ) {
+			continue;
+		}
+		if ( !e->inuse || !e->client || !e->aiCharacter || e->health <= 0 ) {
+			vrxDieAt[n] = vrxDownAt[n] = vrxGurgleAt[n] = 0;
+			continue;
+		}
+		by = vrxDieBy[n] >= 0 && vrxDieBy[n] < MAX_GENTITIES && g_entities[vrxDieBy[n]].inuse ? &g_entities[vrxDieBy[n]] : NULL;
+		if ( vrxGurgleAt[n] && level.time >= vrxGurgleAt[n] ) {
+			G_Sound( e, G_SoundIndex( va( "sound/vr/neck_gurgle%i.wav", 1 + ( rand() & 1 ) ) ) );
+			vrxGurgleAt[n] = level.time + 1800 + rand() % 2200;
+		}
+		if ( vrxDownAt[n] && level.time >= vrxDownAt[n] ) {
+			vrxDownAt[n] = 0;
+			if ( !G_VRX_Downed( e ) ) {
+				G_VRX_KnockDown( e, by ? by : e, VRH_BELLY, qtrue );
+				G_VRX_DieIn( n, by, vrxDieMod[n], 40000, 70000 );
+			}
+		}
+		if ( vrxDieAt[n] && level.time >= vrxDieAt[n] ) {
+			vrxDieAt[n] = 0;
+			vrxGurgleAt[n] = 0;
+			if ( trap_Cvar_VariableIntegerValue( "vr_debug" ) == 9 ) {
+				G_Printf( "VR organs: %i dies of his wounds\n", n );
+			}
+			vrxDownedAt[n] = level.time - VRX_DOWN_GRACE - 1;    // (down: the grace that keeps stray fire off him is over)
+			G_Damage( e, by, by ? by : e, NULL, NULL, 100000, DAMAGE_NO_PROTECTION | DAMAGE_NO_KNOCKBACK, by ? vrxDieMod[n] : MOD_UNKNOWN );
+		}
+	}
+}
 
 /*
 =================

@@ -1370,6 +1370,12 @@ void CG_EntityEvent( centity_t *cent, vec3_t position ) {
 		return;
 	}
 
+	// RealRTCW-VR: shot through the throat, he has no voice any more (G_VRX_Organs): only gurgles
+	if ( ( event == EV_PAIN || event == EV_DEATH1 || event == EV_DEATH2 || event == EV_DEATH3 || event == EV_GENERAL_SOUND ) &&
+		 CG_VRX_Muted( cent ) ) {
+		return;
+	}
+
 	clientNum = es->clientNum;
 	if ( clientNum < 0 || clientNum >= MAX_CLIENTS ) {
 		clientNum = 0;

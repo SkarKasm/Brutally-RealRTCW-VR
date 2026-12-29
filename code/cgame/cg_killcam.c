@@ -213,6 +213,13 @@ void CG_KillCam_Clock( void ) {
 		kc.along = u * kc.dist;
 		VectorMA( kc.start, kc.along, kc.dir, kc.bullet );
 		if ( kc.phase >= KC_AFTER ) {
+			if ( !kc.arrived ) {
+				// it's there: a bone goes (z_vr_mohfx.pk3)
+				sfxHandle_t s = trap_S_RegisterSound( va( "sound/vr/bone_break%i.wav", 1 + rand() % 10 ) );
+				if ( s ) {
+					trap_S_StartLocalSound( s, CHAN_LOCAL_SOUND );
+				}
+			}
 			kc.arrived = qtrue;
 			// slow at first, then up to speed
 			kc.rate = KC_SLOW + ( 1.0f - KC_SLOW ) * ( kc.t / kcSeconds[KC_AFTER] ) * ( kc.t / kcSeconds[KC_AFTER] );
