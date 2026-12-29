@@ -1608,6 +1608,10 @@ static void RD_EuFrame( hrBody_t *rd, const vec3_t origin, qboolean grabbed, flo
 	// balance, away from his lean, swinging with his steps. Each hit jerks them.
 	vec3_t tipDir, lean;
 	float tipK = 0, hitJerk = 0, seed = rd->id * 1.37f;
+	// (armCalm: players saw a man shot on his feet hold one arm stiff out to the side, wobbling,
+	// the other on his wound. A shot man's free arm comes in or hangs; it's flung out only to
+	// catch himself, and without the constant jerking)
+	float calm = hrOpt.armCalm < 0 ? 0 : hrOpt.armCalm > 1 ? 1 : hrOpt.armCalm, jit = 1 - 0.85f * calm;
 	if ( rd->eu == HR_EU_STAGGER ) {
 		float speed = sqrt( rd->balComVel[0] * rd->balComVel[0] + rd->balComVel[1] * rd->balComVel[1] ), tilt;
 		VectorSet( lean, tf[0][0], tf[0][1], 0 );
@@ -1631,6 +1635,11 @@ static void RD_EuFrame( hrBody_t *rd, const vec3_t origin, qboolean grabbed, flo
 		// eased in and out so the arms don't snap between moods
 		rd->armFlail += ( flail - rd->armFlail ) * ( flail > rd->armFlail ? 0.25f : 0.06f );
 		flail = rd->armFlail;
+		if ( calm > 0 ) {
+			// (calm: the arms only go out when he's really going over, a grab, not a dance)
+			float hard = flail < 0.55f ? 0 : ( flail - 0.55f ) / 0.45f;
+			flail = flail * ( 1 - calm ) + hard * calm;
+		}
 		tipK = tilt;
 	} else {
 		rd->armFlail = 0;
@@ -1677,7 +1686,7 @@ static void RD_EuFrame( hrBody_t *rd, const vec3_t origin, qboolean grabbed, flo
 		// (a hand on the wound stays on it however hard he's fighting for his balance: the other
 		// arm does the flailing. Both hands on his gut, the one further from the wound lets go
 		// to flail when he's well off balance)
-		if ( rd->eu == HR_EU_STAGGER && !hurtArm && flail > 0.05f &&
+		if ( rd->eu == HR_EU_STAGGER && !hurtArm && flail > ( calm > 0 && clutch ? 0.05f + 0.6f * calm : 0.05f ) &&
 			 ( !( clutch & ( 1 << side ) ) ||
 			   ( clutch == 3 && flail > 0.5f &&
 				 ( Distance( W, rd->p[sh] ) > Distance( W, rd->p[side ? HR_P_LSHOULDER : HR_P_RSHOULDER] ) ) ) ) ) {
@@ -1694,17 +1703,17 @@ static void RD_EuFrame( hrBody_t *rd, const vec3_t origin, qboolean grabbed, flo
 			n3 = sin( ts * 9.1f + seed * 0.7f + side * 3.1f );
 			if ( low > 0.3f ) {
 				// the low side: out and down that way, grabbing at the air
-				RD_Norm3( 0.9f, out, 0.7f * low, tipDir, -0.25f + 0.3f * n1 * flail, U, wu );
+				RD_Norm3( 0.9f, out, 0.7f * low, tipDir, -0.25f + 0.3f * n1 * flail * jit, U, wu );
 			} else {
 				// the high side: flung up and out, away from the fall, a counterweight
-				RD_Norm3( 0.8f, out, 0.25f + 0.55f * flail + 0.3f * n1 * flail, U, 0.5f * flail + 0.25f * n2 * flail, away, wu );
+				RD_Norm3( 0.8f, out, 0.25f + ( 0.55f - 0.3f * calm ) * flail + 0.3f * n1 * flail * jit, U, 0.5f * flail + 0.25f * n2 * flail * jit, away, wu );
 			}
-			VectorMA( wu, 0.25f * n2 * flail, F, wu );
+			VectorMA( wu, 0.25f * n2 * flail * jit, F, wu );
 			VectorNormalize( wu );
-			bendJ = 0.35f + 0.25f * n3 * flail;    // the elbow working too
-			RD_Norm3( 1, wu, bendJ, U, 0.3f * n1, F, wf );
+			bendJ = 0.35f + 0.25f * n3 * flail * jit;    // the elbow working too
+			RD_Norm3( 1, wu, bendJ, U, 0.3f * n1 * jit, F, wf );
 			// the balance pose to blend from
-			RD_Norm3( -0.35f, U, 0.85f * sgn, L, -0.3f * tipK, tipDir, bu );
+			RD_Norm3( -0.35f - 0.5f * calm, U, ( 0.85f - 0.5f * calm ) * sgn, L, -0.3f * tipK, tipDir, bu );
 			RD_Norm3( 1, bu, 0.6f, F, 0.2f, U, bf );
 			RD_Norm3( 1 - flail, bu, flail, wu, 0, U, u );
 			RD_Norm3( 1 - flail, bf, flail, wf, 0, U, f );
@@ -1728,6 +1737,23 @@ static void RD_EuFrame( hrBody_t *rd, const vec3_t origin, qboolean grabbed, flo
 			if ( hurtArm ) {
 				RD_Norm3( 1, down, 0.25f * sgn, L, 0.2f * fl, F, u );
 				RD_Norm3( 1, down, 0.35f, F, 0.1f * sgn, L, f );
+			} else if ( calm > 0.5f && clutch ) {
+				// the other hand's on his wound: this one comes in too, over his belly, guarding
+				// it, jerked up a little at each hit
+				vec3_t g;
+				VectorAdd( rd->p[HR_P_PELVIS], rd->p[sh], g );
+				VectorScale( g, 0.5f, g );
+				VectorMA( g, 8.0f, F, g );
+				VectorMA( g, 3.0f * sgn, L, g );
+				VectorMA( g, 4.0f * hitJerk, U, g );
+				RD_Norm3( -0.5f, F, 0.6f * sgn, L, -0.6f, U, pole );     // elbow out and back
+				RD_EuReach( rd, Q, R, upper, sh, g, pole );
+				continue;
+			} else if ( calm > 0.5f ) {
+				// hanging by his side, a little out and forward, swinging gently with his
+				// steps, jerked up a little at a hit
+				RD_Norm3( -0.9f + 0.3f * hitJerk, U, 0.3f * sgn, L, 0.15f + 0.3f * fl - 0.3f * tipK, lean, u );
+				RD_Norm3( 1, u, 0.45f + 0.4f * hitJerk, F, 0.1f * fl2, U, f );
 			} else {
 				RD_Norm3( -0.45f + fl + 0.5f * hitJerk, U, 0.85f * sgn, L, 0.15f + fl2 - 0.6f * tipK, lean, u );
 				RD_Norm3( 1, u, 0.6f + 0.6f * hitJerk, F, 0.2f + 0.3f * hitJerk, U, f );
@@ -2031,7 +2057,8 @@ static const float rdGuProneAt[] = { 0.28f, 0.45f, 0.64f, RD_GETUP_STAND };
 static const int rdGuSupine[] = { HR_GU_SIT, HR_GU_KNEEL, RD_GU_ANIM };
 static const float rdGuSupineAt[] = { 0.32f, 0.62f, RD_GETUP_STAND };
 
-static void RD_GetUpBegin( hrBody_t *rd ) {
+// how he lies, and so which way he gets up
+static void RD_GetUpLie( hrBody_t *rd ) {
 	vec3_t tf[3], up;
 	float yaw;
 
@@ -2052,6 +2079,10 @@ static void RD_GetUpBegin( hrBody_t *rd ) {
 		rd->getUpSitYaw = AngleNormalize360( yaw + 180 );   // sat up, facing his feet
 		rd->getUpYaw = AngleNormalize360( yaw + 90 );       // then rolled to his right onto the knee
 	}
+}
+
+static void RD_GetUpBegin( hrBody_t *rd ) {
+	RD_GetUpLie( rd );
 	{
 		float args[4];
 		vec3_t d;
@@ -2453,7 +2484,26 @@ void HR_BodyBlast( hrBody_t *rd, const float *originHost, float radius, float st
 		if ( w <= 0 ) {
 			continue;
 		}
-		dir[2] += 0.6f;         // thrown up and away
+		// thrown away from it, and up a little: a blast at his feet would aim every part of him
+		// straight up, and sent men up like rockets (only the way along the ground counts)
+		{
+			float flat = sqrtf( dir[0] * dir[0] + dir[1] * dir[1] );
+			if ( flat < 0.2f ) {
+				// (right under him: away from it as his hips are from it, or any way)
+				vec3_t h;
+				VectorSubtract( rd->p[HR_P_PELVIS], origin, h );
+				h[2] = 0;
+				if ( VectorNormalize( h ) < 0.001f ) {
+					h[0] = 1;
+					h[1] = h[2] = 0;
+				}
+				VectorCopy( h, dir );
+			} else {
+				dir[0] /= flat;
+				dir[1] /= flat;
+			}
+			dir[2] = 0.35f;
+		}
 		VectorNormalize( dir );
 		VectorScale( dir, w * strength, v );
 		HRP_RagdollAddVelocity( rd->phys, k, v );
@@ -2636,6 +2686,8 @@ int HR_Living( hrBody_t *rd, int hit, int downed ) {
 		HRP_RagdollSupport( rd->phys, 0, 0, 0, NULL );
 		VectorCopy( rd->partPos[0], rd->getUpPos );
 		memcpy( rd->getUpAxis, rd->partAxis[0], sizeof( rd->getUpAxis ) );
+		rd->getUpMs = 0;
+		RD_GetUpLie( rd );
 		rd->getUpAnimated = hrHost.getUpAnimBegin ? hrHost.getUpAnimBegin( rd->user ) != 0 : qfalse;
 		if ( !rd->getUpAnimated ) {
 			HRP_RagdollWake( rd->phys );       // no animation for him: he gets up as physics (RD_GetUpFrame)
@@ -2657,7 +2709,7 @@ int HR_Living( hrBody_t *rd, int hit, int downed ) {
 		}
 		rd->euStart -= 1000;
 	}
-	return ( rd->getUpStart && hrTime - rd->getUpStart >= RD_GETUP_MS ) ||
+	return ( rd->getUpStart && hrTime - rd->getUpStart >= ( rd->getUpAnimated && rd->getUpMs ? rd->getUpMs : RD_GETUP_MS ) ) ||
 		   ( rd->recoverStart && hrTime - rd->recoverStart >= RD_RECOVER_MS );
 }
 
@@ -2688,6 +2740,32 @@ void HR_Killed( hrBody_t *rd ) {
 		HRP_RagdollWake( rd->phys );
 		RD_ActiveDeath( rd, rd->lastHitTime && hrTime - rd->lastHitTime < 500 ? rd->lastHitPart : -1, rd->lastHitPoint );
 		rd->euStart -= 1000;        // (from the pose he's in now, not the one the body was made in)
+	}
+}
+
+void HR_DieAnimated( hrBody_t *rd ) {
+	if ( rd->living ) {
+		HR_GetUpAnimAbort( rd );
+		rd->living = qfalse;
+		rd->getUpStart = 0;
+		rd->resetDrawn = qtrue;
+	}
+	rd->downed = qfalse;
+	rd->stun = qfalse;
+	rd->recoverStart = 0;
+	rd->active = qfalse;
+	rd->eu = 0;
+	if ( rd->phys ) {
+		// purely dynamic: no lift or upright torque on the pelvis, no net, no planted legs
+		HRP_RagdollSupport( rd->phys, 0, 0, 0, NULL );
+		HRP_RagdollPin( rd->phys, NULL, NULL, 0 );
+		HRP_RagdollCatch( rd->phys, 0, 0, 0 );
+		HRP_RagdollLegPush( rd->phys, -1, -1, 0, 0 );
+		if ( rd->gravK && rd->gravK != 1.0f ) {
+			rd->gravK = 1.0f;
+		}
+		HRP_RagdollGravity( rd->phys, 1.0f );
+		HRP_RagdollWake( rd->phys );
 	}
 }
 
@@ -2817,6 +2895,31 @@ void HR_PartTargetFromBone( const hrBody_t *rd, int part, const float *boneAxis,
 	RD_FrameRotation( m, m0, delta );
 	RD_MatMul( delta, (vec3_t *)rd->part0Axis[part], r );
 	memcpy( out, r, sizeof( r ) );
+}
+
+void HR_BodyFromBones( hrBody_t *rd, const float *axis, const float *pos, const float *axis0, const float *pos0 ) {
+	float partPos[HRP_MAX_PARTS * 3], partAxis[HRP_MAX_PARTS * 9];
+	int j;
+
+	if ( !rd->phys ) {
+		return;
+	}
+	for ( j = 0; j < rd->numParts && j < HRP_MAX_PARTS; j++ ) {
+		vec3_t m[3], m0[3], delta[3], r[3], rel, turned, bp, bp0;
+
+		HR_AxisToLib( axis + j * 9, m[0] );
+		HR_AxisToLib( axis0 + j * 9, m0[0] );
+		HR_PointToLib( pos + j * 3, bp );
+		HR_PointToLib( pos0 + j * 3, bp0 );
+		RD_FrameRotation( m, m0, delta );
+		RD_MatMul( delta, rd->part0Axis[j], r );
+		memcpy( partAxis + j * 9, r, sizeof( r ) );
+		VectorSubtract( rd->part0Pos[j], bp0, rel );
+		RD_MatVec( delta, rel, turned );
+		VectorAdd( bp, turned, partPos + j * 3 );
+	}
+	HRP_RagdollSetPose( rd->phys, partPos, partAxis );
+	HR_BodyReadPose( rd );
 }
 
 void HR_TorsoTargetFromBone( const hrBody_t *rd, const float *boneAxis, const float *bonePos,

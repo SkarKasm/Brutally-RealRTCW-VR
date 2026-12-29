@@ -27,3 +27,13 @@ Known, left as tuned:
 - In RD_EuFrame the "shot limb is softer" test (`limb == rd->euHurtLimb`) is also true for the chest
   and head when no limb is hurt (both 0), so on trunk shots the spine and neck run at 0.6 of their
   tone while staggering and 0.4 lying. The reactions were tuned with this in place.
+
+## HR_DieAnimated (MoH Brutal Assault)
+
+- `HR_DieAnimated(b)`: killed, with none of the library's own death behaviour. Balance help,
+  the pin, the net and the planted legs are all turned off, so nothing in world space holds the
+  pelvis up. The host then drives the joints toward the game's own death animation with
+  `HRP_RagdollDrive` (parent to child only) and `HRP_RagdollTone`, fading their stiffness.
+  OpenMoHAA's host (`cg_ragdoll.cpp`) does this: `cg_ragdollDeathAnim`, `cg_ragdollDeathTime`,
+  a collapse when the weight leaves the feet or the hips lean past 35 degrees, and short flinches
+  (`cg_ragdollFlinch`) for hits that don't kill.

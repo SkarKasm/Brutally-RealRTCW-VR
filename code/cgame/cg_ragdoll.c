@@ -184,6 +184,16 @@ typedef struct {
 	int         guMap[RD_MAX_BONES];        // the zombie's bone each of his follows (-1: rides on its parent)
 	int         guParent[RD_MAX_BONES];
 	float       guLoc[RD_MAX_BONES * 12];   // each bone's turn and offset from its parent, his own
+
+	// the death animation acting through the joints (vr_ragdollDeathAnim, RD_DeathAnim*)
+	qboolean    animDeath;
+	int         animStart;
+	float       animTime;                   // seconds it drives him
+	float       deathHold;                  // seconds his joints keep their stiffness
+	int         collapseAt;                 // off balance then: legs and spine give way (0: not yet)
+	float       collapseFrom;
+	float       deathHipZ;                  // his hips over his feet as he died
+	vec3_t      deathOrigin;
 } ragdoll_t;
 
 static ragdoll_t rdPool[RD_MAX_RAGDOLLS];
@@ -197,12 +207,18 @@ static vmCvar_t vr_activeStrength;
 static vmCvar_t vr_realWeights;
 static vmCvar_t vr_activeEuphoria;
 static vmCvar_t vr_activeHits;
+static vmCvar_t vr_ragdollArmCalm;      // a staggering man's free arm hangs or guards (1), or flails out to the side as before (0)
+static vmCvar_t vr_ragdollBlastThrow;   // how hard blasts throw bodies (0.4; 1: as before, far too high)
+static vmCvar_t vr_ragdollDeathAnim;    // 1: a shot death acts out the death animation the game plays, through the joints
+static vmCvar_t vr_ragdollDeathTime;    // ...till limp, seconds (1.8)
+static vmCvar_t vr_ragdollDeathStiff;   // ...how stiffly at first (0.55): the bullet and gravity still own him
 
 static void RD_GuAnimInit( void );
 
 static void RD_Free( ragdoll_t *rd ) {
 	HR_BodyFree( &rd->hb );
 	rd->inUse = qfalse;
+	rd->animDeath = qfalse;
 }
 
 /*
@@ -225,11 +241,13 @@ static void RD_Sync( void ) {
 	trap_Cvar_Update( &vr_activeRagdolls );
 	trap_Cvar_Update( &vr_activeEuphoria );
 	trap_Cvar_Update( &vr_activeStrength );
+	trap_Cvar_Update( &vr_ragdollArmCalm );
 	o.gravity = vr_ragdollGravity.value;
 	o.active = vr_activeRagdolls.integer != 0;
 	o.euphoria = vr_activeEuphoria.integer != 0;
 	o.strength = vr_activeStrength.value;
 	o.maxActive = RD_MAX_ACTIVE;
+	o.armCalm = vr_ragdollArmCalm.value;
 	o.debug = ( vr_ragdolls.integer > 1 ? 1 : 0 ) | ( CG_VRLogOn() ? 2 : 0 );
 	HR_SetOptions( &o );
 	HR_SetTime( cg.time );
@@ -299,6 +317,11 @@ void CG_Ragdoll_Init( void ) {
 	trap_Cvar_Register( &vr_realWeights, "vr_realWeights", "1", CVAR_ARCHIVE );
 	trap_Cvar_Register( &vr_activeEuphoria, "vr_activeEuphoria", "1", CVAR_ARCHIVE );
 	trap_Cvar_Register( &vr_activeHits, "vr_activeHits", "1", CVAR_ARCHIVE );
+	trap_Cvar_Register( &vr_ragdollArmCalm, "vr_ragdollArmCalm", "1", CVAR_ARCHIVE );
+	trap_Cvar_Register( &vr_ragdollBlastThrow, "vr_ragdollBlastThrow", "0.4", CVAR_ARCHIVE );
+	trap_Cvar_Register( &vr_ragdollDeathAnim, "vr_ragdollDeathAnim", "1", CVAR_ARCHIVE );
+	trap_Cvar_Register( &vr_ragdollDeathTime, "vr_ragdollDeathTime", "1.8", CVAR_ARCHIVE );
+	trap_Cvar_Register( &vr_ragdollDeathStiff, "vr_ragdollDeathStiff", "0.55", CVAR_ARCHIVE );
 	RD_GuAnimInit();
 	{
 		hrHost_t host;
@@ -1611,7 +1634,9 @@ static void RD_Blast( ragdoll_t *rd, const vec3_t origin, float radius, float st
 		return;
 	}
 	if ( rd->hb.phys ) {
-		HR_BodyBlast( &rd->hb, origin, radius, strength );
+		// (heavier bodies: a blast threw men far too high, vr_ragdollBlastThrow)
+		trap_Cvar_Update( &vr_ragdollBlastThrow );
+		HR_BodyBlast( &rd->hb, origin, radius, strength * ( vr_ragdollBlastThrow.value > 0.05f ? vr_ragdollBlastThrow.value : 0.05f ) );
 		RD_Unsettle( rd );
 		return;
 	}
@@ -1931,6 +1956,218 @@ static qboolean RD_PoseTargets( ragdoll_t *rd, refEntity_t *body, const float *p
 	RD_MatVec( delta, rel, rel );
 	VectorAdd( tPos, rel, tPos );
 	return qtrue;
+}
+
+
+/*
+=================
+Deaths acted out by the death animation (vr_ragdollDeathAnim, from the MoHAA port)
+
+The game goes on playing its own death animation on the server (a headshot slump, a gut-shot fold,
+a spin). The ragdoll starts from his pose and speed at that moment, and each frame its joints chase
+that animation's pose, parent to child only: nothing in world space holds him up or turns him
+upright (HR_DieAnimated), so the bullet, gravity and walls still move him while he acts it out.
+The joints hold at vr_ragdollDeathStiff for a moment, then soften to almost nothing over
+vr_ragdollDeathTime; once his weight is past his feet or his hips lean past 35 degrees, his legs
+and spine give way within 0.15 s and he goes down. Blast deaths stay limp at once.
+=================
+*/
+#define RD_DEATH_FLOOR      0.05f   // the stiffness it fades to before he's let go
+#define RD_DEATH_HOLD       0.45f   // seconds the joints keep their stiffness
+#define RD_COLLAPSE_MS      150     // off balance: legs and spine this long to lose 80% of it
+#define RD_COLLAPSE_TILT    35.0f   // degrees from upright
+
+static qboolean RD_DeathAnimOn( void ) {
+	trap_Cvar_Update( &vr_ragdollDeathAnim );
+	trap_Cvar_Update( &vr_activeEuphoria );
+	return vr_ragdollDeathAnim.integer && RD_ActiveOn() && CG_Physics_Ready();
+}
+
+static void RD_DeathAnimStart( ragdoll_t *rd, const centity_t *cent ) {
+	vec3_t hips;
+
+	trap_Cvar_Update( &vr_ragdollDeathTime );
+	HR_DieAnimated( &rd->hb );
+	rd->animDeath = qtrue;
+	rd->animStart = cg.time;
+	rd->collapseAt = 0;
+	rd->collapseFrom = 1.0f;
+	rd->deathHold = RD_DEATH_HOLD;
+	rd->animTime = vr_ragdollDeathTime.value > RD_DEATH_HOLD + 0.3f ? vr_ragdollDeathTime.value : RD_DEATH_HOLD + 0.3f;
+	VectorCopy( cent->lerpOrigin, rd->deathOrigin );
+	HR_GetPoint( &rd->hb, HR_P_PELVIS, hips );
+	{
+		// (his feet: the lower of his ankles)
+		vec3_t a, b;
+		float floorZ = cent->lerpOrigin[2] - 24.0f;
+		if ( rd->hb.hasPoint[HR_P_LANKLE] && rd->hb.hasPoint[HR_P_RANKLE] ) {
+			HR_GetPoint( &rd->hb, HR_P_LANKLE, a );
+			HR_GetPoint( &rd->hb, HR_P_RANKLE, b );
+			floorZ = a[2] < b[2] ? a[2] : b[2];
+		}
+		rd->deathOrigin[2] = floorZ;
+		rd->deathHipZ = hips[2] - floorZ;
+	}
+}
+
+static void RD_DeathAnimEnd( ragdoll_t *rd ) {
+	rd->animDeath = qfalse;
+	if ( rd->hb.phys ) {
+		HRP_RagdollTone( rd->hb.phys, NULL, NULL );
+		HRP_RagdollDrive( rd->hb.phys, NULL, NULL, 0 );   // limp from here: a plain ragdoll
+	}
+}
+
+static float RD_SegMass( int s ) {
+	switch ( s ) {
+	case S_TORSO: return 0.30f;
+	case S_CHEST: return 0.20f;
+	case S_HEAD: return 0.08f;
+	case S_LTHIGH: case S_RTHIGH: return 0.10f;
+	case S_LCALF: case S_RCALF: return 0.045f;
+	case S_LUPPER: case S_RUPPER: return 0.03f;
+	case S_LFORE: case S_RFORE: return 0.02f;
+	default: return 0.012f;
+	}
+}
+
+// is his weight still over his feet, and his hips near upright
+static qboolean RD_Balanced( const ragdoll_t *rd ) {
+	static const int footPts[4] = { P_LANKLE, P_LTOE, P_RANKLE, P_RTOE };
+	vec3_t com = { 0, 0, 0 }, up, pts[4], hull[9];
+	float total = 0, slack = 2.5f;
+	int s, i, j, n = 0, h = 0, k0;
+
+	for ( s = 0; s < S_COUNT; s++ ) {
+		float m = RD_SegMass( s );
+		if ( !rd->hb.hasPoint[rdSegments[s].from] || !rd->hb.hasPoint[rdSegments[s].to] ) {
+			continue;
+		}
+		for ( i = 0; i < 3; i++ ) {
+			com[i] += m * 0.5f * ( rd->hb.p[rdSegments[s].from][i] + rd->hb.p[rdSegments[s].to][i] );
+		}
+		total += m;
+	}
+	if ( total <= 0 ) {
+		return qfalse;
+	}
+	VectorScale( com, 1.0f / total, com );
+	VectorSubtract( rd->hb.p[P_NECK], rd->hb.p[P_PELVIS], up );
+	if ( VectorNormalize( up ) > 1e-3f && up[2] < cos( DEG2RAD( RD_COLLAPSE_TILT ) ) ) {
+		return qfalse;
+	}
+	for ( i = 0; i < 4; i++ ) {
+		if ( rd->hb.hasPoint[footPts[i]] ) {
+			VectorCopy( rd->hb.p[footPts[i]], pts[n] );
+			n++;
+		}
+	}
+	if ( n < 2 ) {
+		return qtrue;
+	}
+	// the hull of the foot points (Andrew's monotone chain, counter-clockwise), then the weight
+	// against each edge
+	for ( i = 1; i < n; i++ ) {
+		for ( j = i; j > 0 && ( pts[j][0] < pts[j - 1][0] || ( pts[j][0] == pts[j - 1][0] && pts[j][1] < pts[j - 1][1] ) ); j-- ) {
+			vec3_t t;
+			VectorCopy( pts[j], t );
+			VectorCopy( pts[j - 1], pts[j] );
+			VectorCopy( t, pts[j - 1] );
+		}
+	}
+#define RD_CROSS( o, a, b ) ( ( ( a )[0] - ( o )[0] ) * ( ( b )[1] - ( o )[1] ) - ( ( a )[1] - ( o )[1] ) * ( ( b )[0] - ( o )[0] ) )
+	for ( i = 0; i < n; i++ ) {
+		while ( h >= 2 && RD_CROSS( hull[h - 2], hull[h - 1], pts[i] ) <= 0 ) {
+			h--;
+		}
+		VectorCopy( pts[i], hull[h] );
+		h++;
+	}
+	for ( i = n - 2, k0 = h + 1; i >= 0; i-- ) {
+		while ( h >= k0 && RD_CROSS( hull[h - 2], hull[h - 1], pts[i] ) <= 0 ) {
+			h--;
+		}
+		VectorCopy( pts[i], hull[h] );
+		h++;
+	}
+	h--;
+#undef RD_CROSS
+	if ( h < 3 ) {
+		// the feet in a line: within a few inches of it
+		vec3_t d, e;
+		float len, t;
+		VectorSubtract( pts[n - 1], pts[0], d );
+		d[2] = 0;
+		VectorSubtract( com, pts[0], e );
+		e[2] = 0;
+		len = VectorNormalize( d );
+		t = DotProduct( e, d );
+		t = t < 0 ? 0 : t > len ? len : t;
+		VectorMA( e, -t, d, e );
+		return VectorLength( e ) <= slack + 3.0f;
+	}
+	for ( i = 0; i < h; i++ ) {
+		const float *a = hull[i], *b = hull[( i + 1 ) % h];
+		float ex = b[0] - a[0], ey = b[1] - a[1], len = sqrt( ex * ex + ey * ey );
+		if ( len < 1e-3f ) {
+			continue;
+		}
+		if ( ( ( com[0] - a[0] ) * ey - ( com[1] - a[1] ) * ex ) / len > slack ) {
+			return qfalse;
+		}
+	}
+	return qtrue;
+}
+
+// the joints this frame: the death animation's pose (as the server plays it on his body), as stiff
+// as the time and his balance leave them
+static void RD_DeathAnimDrive( ragdoll_t *rd, refEntity_t *body ) {
+	static int parents[RD_MAX_BONES], flags[RD_MAX_BONES];
+	static char names[RD_MAX_BONES * 32];
+	static float bones[RD_MAX_BONES * 12];
+	float strength[HRP_MAX_PARTS], hz[HRP_MAX_PARTS], tq[HRP_MAX_PARTS];
+	float secs = ( cg.time - rd->animStart ) * 0.001f, peak, f, base, legs;
+	refEntity_t anim = *body;
+	vec3_t tPos, tAxis[3];
+	int n, i;
+
+	if ( !rd->hb.phys || secs >= rd->animTime || cg.time < rd->animStart ) {
+		RD_DeathAnimEnd( rd );
+		return;
+	}
+	anim.ragdollBones = NULL;
+	n = trap_R_GetSkeleton( &anim, RD_MAX_BONES, parents, flags, names, bones );
+	if ( !RD_PoseTargets( rd, &anim, bones, n, tPos, tAxis ) ) {
+		RD_DeathAnimEnd( rd );
+		return;
+	}
+	trap_Cvar_Update( &vr_ragdollDeathStiff );
+	peak = vr_ragdollDeathStiff.value > 0.05f ? ( vr_ragdollDeathStiff.value < 1 ? vr_ragdollDeathStiff.value : 1 ) : 0.05f;
+	f = secs <= rd->deathHold ? 0 : ( secs - rd->deathHold ) / ( rd->animTime - rd->deathHold );
+	f = f > 1 ? 1 : f;
+	base = RD_DEATH_FLOOR + ( peak - RD_DEATH_FLOOR ) * pow( 1.0f - f, 1.3f );
+	if ( !rd->collapseAt && !RD_Balanced( rd ) ) {
+		rd->collapseAt = cg.time ? cg.time : 1;
+		rd->collapseFrom = base;
+	}
+	legs = base;
+	if ( rd->collapseAt ) {
+		float c = ( cg.time - rd->collapseAt ) / (float)RD_COLLAPSE_MS;
+		c = c > 1 ? 1 : c;
+		legs = rd->collapseFrom * ( 1.0f - 0.8f * c );
+		legs = legs < base ? legs : base;
+	}
+	for ( i = 0; i < rd->hb.numParts && i < HRP_MAX_PARTS; i++ ) {
+		int seg = rd->hb.partSeg[i];
+		qboolean lower = seg == S_TORSO || seg == S_CHEST || seg == S_LTHIGH || seg == S_LCALF || seg == S_LFOOT ||
+						 seg == S_RTHIGH || seg == S_RCALF || seg == S_RFOOT;
+		float k = lower ? legs : base;
+		strength[i] = k;
+		hz[i] = 1.5f + 6.5f * k;    // (firm enough to act it out, slack at the end)
+		tq[i] = 1.0f;
+	}
+	HRP_RagdollTone( rd->hb.phys, hz, tq );
+	HRP_RagdollDrive( rd->hb.phys, rd->hb.target, strength, 1.0f );
 }
 
 
@@ -2677,6 +2914,9 @@ void CG_Ragdoll_Apply( centity_t *cent, refEntity_t *body ) {
 			HR_KnockDown( &rd->hb );
 		} else if ( rd->hb.phys && !dead ) {
 			HR_Stun( &rd->hb );
+		} else if ( rd->hb.phys && !rd->hb.blasted && rd->hb.lastHitTime && cg.time - rd->hb.lastHitTime < 300 &&
+					RD_DeathAnimOn() ) {
+			RD_DeathAnimStart( rd, cent );      // shot dead: he acts out the game's death animation
 		} else if ( rd->hb.phys ) {
 			HR_Die( &rd->hb, cg.time - rd->hb.lastHitTime < 100 && rd->hb.lastHitTime ? rd->hb.lastHitPart : -1, rd->hb.lastHitPoint );
 		}
@@ -2700,7 +2940,13 @@ void CG_Ragdoll_Apply( centity_t *cent, refEntity_t *body ) {
 	}
 	rd->lastSeen = cg.time;
 	if ( rd->hb.living && dead ) {
-		HR_Killed( &rd->hb );       // killed while knocked about, down or getting up: the same body, now dying (no pop)
+		// killed while knocked about, down or getting up: the same body, now dying (no pop). On his
+		// feet, staggering, he acts out his death animation from there; down already, he dies there
+		if ( rd->hb.phys && !rd->hb.downed && !rd->hb.getUpStart && RD_DeathAnimOn() ) {
+			RD_DeathAnimStart( rd, cent );
+		} else {
+			HR_Killed( &rd->hb );
+		}
 		RD_ResetDrawn( rd );
 	}
 
@@ -2755,6 +3001,11 @@ void CG_Ragdoll_Apply( centity_t *cent, refEntity_t *body ) {
 						   ( gore & VRX_GB_LLEG ? HR_LIMB_LLEG : 0 ) | ( gore & VRX_GB_RLEG ? HR_LIMB_RLEG : 0 ),
 						   ( gore & VRX_GB_HEAD ) != 0 ) ) {
 				RD_PhysPose( rd );      // (the bones from where HitReact has the parts)
+			}
+			if ( rd->animDeath && grabbed ) {
+				RD_DeathAnimEnd( rd );          // (picked up: he hangs from the hand)
+			} else if ( rd->animDeath ) {
+				RD_DeathAnimDrive( rd, body );  // (the joints chase his death animation, for the next step)
 			}
 			if ( rd->hb.getUpStart && rd->guAnim ) {
 				RD_GuAnimFrame( rd, body );     // (drawn from the game's get-up animation)

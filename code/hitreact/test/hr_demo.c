@@ -275,6 +275,7 @@ int main( int argc, char **argv ) {
 	opt.euphoria = 1;
 	opt.strength = 1;
 	opt.maxActive = 12;
+	opt.armCalm = getenv( "HR_ARMCALM" ) ? (float)atof( getenv( "HR_ARMCALM" ) ) : 0;   // (0: the timelines as before)
 	opt.debug = 1;
 	HR_SetOptions( &opt );
 
