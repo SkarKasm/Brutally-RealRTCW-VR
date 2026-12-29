@@ -57,6 +57,11 @@ typedef enum {
 #define VRX_ENT_GORE    0x56524752      // a body's gore marker: s.otherEntityNum2 the body, s.density VRX_GB_*
 #define VRX_ENT_HEAD    0x56524844      // a cut off head: s.otherEntityNum2 the body it came off
 
+// a gore marker's s.weapon (G_VRX_HandShot, G_VRX_Organs): his hands shot through, and the neck
+#define VRX_MK_LHAND        1
+#define VRX_MK_RHAND        2
+#define VRX_MK_MUTE         4       // shot through the neck: no voice any more, only gurgles
+
 // gore marker bits
 #define VRX_GB_HEAD         1       // head off
 #define VRX_GB_LARM         2       // limbs off (dismemberment)

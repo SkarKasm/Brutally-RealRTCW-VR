@@ -2806,12 +2806,19 @@ static void VRX_GoreMarker( centity_t *cent ) {
 	}
 }
 
+// shot through the throat: no voice (the server's G_VRX_Organs)
+qboolean CG_VRX_Muted( centity_t *cent ) {
+	int n = cent->currentState.number;
+
+	return n > 0 && n < MAX_CLIENTS && ( vrxHandsShot[n] & VRX_MK_MUTE ) && vrxMarkerSeen[n] >= cg.time - 1000;
+}
+
 // his right hand shot through and still fighting: his pistol's in his left, so he's drawn
 // mirrored (the server's G_VRX_HandShot)
 qboolean CG_VRX_Lefty( centity_t *cent ) {
 	int n = cent->currentState.number;
 
-	if ( n <= 0 || n >= MAX_CLIENTS || ( cent->currentState.eFlags & EF_DEAD ) || !( vrxHandsShot[n] & 2 ) ||
+	if ( n <= 0 || n >= MAX_CLIENTS || ( cent->currentState.eFlags & EF_DEAD ) || !( vrxHandsShot[n] & VRX_MK_RHAND ) ||
 		 vrxMarkerSeen[n] < cg.time - 1000 || cent->currentState.weapon <= WP_NONE ||
 		 ( CG_VRX_GoreBits( cent ) & ( VRX_GB_SURRENDER | VRX_GB_SCARED | VRX_GB_DOWNED | VRX_GB_CRIPPLED ) ) ) {
 		return qfalse;

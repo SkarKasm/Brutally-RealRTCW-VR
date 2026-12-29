@@ -1,0 +1,20 @@
+Neck-wound gurgles (no speech), made for Brutal gore from these CC0 1.0 sounds
+(pitched down, low-passed and limited):
+
+  neck_gurgle1.wav  from 80-CC0-creature-SFX/burble_01.ogg
+  neck_gurgle2.wav  from 80-CC0-creature-SFX/burble_02.ogg
+
+Taken from https://github.com/lavenderdotpet/CC0-Public-Domain-Sounds
+(commit f2b6264f9ab89fabc266914c3654685d68c5a39b), which releases its sounds under
+CC0 1.0 Universal (its LICENSE file): https://creativecommons.org/publicdomain/zero/1.0/
+The folder name matches the "80 CC0 creature SFX" pack published on OpenGameArt as CC0; that origin isn't stated in the repository itself.
+The two gurgles are dedicated to the public domain under CC0 1.0 too.
+
+
+The kill cam's bone breaks (make_bone_breaks.py: whole, only made one channel and as loud as they go):
+
+  bone_break1-10.wav  Wet Break 1.wav to Wet Break 10.wav
+
+From "Fleshy Bone Break/Snap SFX" by Zane Little Music, CC0 1.0 Universal:
+https://opengameart.org/content/fleshy-bone-breaksnap-sfx (wet_breaks.zip)
+These ten files are dedicated to the public domain under CC0 1.0 too.
