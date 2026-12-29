@@ -1,4 +1,4 @@
-Brutally RealRTCW VR for standalone Quest 3 / 3S, version 0.21 (test build)
+Brutally RealRTCW VR for standalone Quest 3 / 3S, version 0.22 (test build)
 ===========================================================================
 
 The PC mod running on the headset itself, no PC or cable needed while you play.
@@ -16,6 +16,21 @@ If the game slows down in big fights, set Gore detail to Medium or Low in the la
 settings, or turn the hit reactions off with the extra console command
 +set vr_activeRagdolls 0
 or RealBlood's runs off with +set vr_bloodRuns 0
+
+New in 0.22 (MoH Brutal Assault's newer features, as in the PC build of Dec 29):
+  - Shot deaths act out the game's death animation as the body goes limp; a staggering man's
+    free arm hangs or guards instead of sticking out; blasts throw bodies along the ground.
+  - Organ damage (g_organDamage 1): a round through the spine at the neck kills at once; through
+    the throat he goes down, voiceless, gurgling, and dies in 15-20 s; the heart, the low spine,
+    both lungs, the liver, spleen and kidneys each have their own outcome, and a rifle round
+    does more than a pistol's or a submachine gun's.
+  - A man who gave up makes a run for it a few seconds later when you aren't aiming at him
+    (g_surrenderFlee 1); cornered, his hands go up again; out of sight long enough, he's gone.
+  - A round into the gun in an enemy's hands knocks it out of them (g_gunShootOut 1): he draws
+    his pistol, or gives up if it was his pistol. A hand shot through: pistol in the other hand
+    (g_handDisarm 1); both hands, he gives up.
+  - The kill cam (g_killCam 1) is the flatscreen game's; in VR it's off unless cg_killCamVR 1.
+  - vr_debug 9 logs all of these to the console.
 
 New in 0.21 (looking for the three crashes: in Dark Army Uprising, Cursed Sands and Trondheim):
   - An animation frame a model doesn't have no longer reads past the model's data: it is drawn
