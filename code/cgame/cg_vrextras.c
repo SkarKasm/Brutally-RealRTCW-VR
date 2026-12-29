@@ -2793,6 +2793,7 @@ static int vrxDecapAsked[MAX_CLIENTS];      // when we last asked for a body
 // a gore marker entity: what's been done to its body (drawn as nothing)
 static int vrxGroinTime[MAX_GENTITIES];
 static int vrxMarkerSeen[MAX_GENTITIES];    // when the body's marker was last in a snapshot
+static int vrxHandsShot[MAX_GENTITIES];     // the marker's s.weapon: his hands shot through, 1 left 2 right
 
 static void VRX_GoreMarker( centity_t *cent ) {
 	int body = cent->currentState.otherEntityNum2;
@@ -2803,7 +2804,21 @@ static void VRX_GoreMarker( centity_t *cent ) {
 		vrxGoreHigh[body] = cent->currentState.frame;
 		vrxDownStyle[body] = cent->currentState.time2;
 		vrxGroinTime[body] = cent->currentState.time;
+		vrxHandsShot[body] = cent->currentState.weapon;
 	}
+}
+
+// his right hand shot through and still fighting: his pistol's in his left, so he's drawn
+// mirrored (the server's G_VRX_HandShot)
+qboolean CG_VRX_Lefty( centity_t *cent ) {
+	int n = cent->currentState.number;
+
+	if ( n <= 0 || n >= MAX_CLIENTS || ( cent->currentState.eFlags & EF_DEAD ) || !( vrxHandsShot[n] & 2 ) ||
+		 vrxMarkerSeen[n] < cg.time - 1000 || cent->currentState.weapon <= WP_NONE ||
+		 ( CG_VRX_GoreBits( cent ) & ( VRX_GB_SURRENDER | VRX_GB_SCARED | VRX_GB_DOWNED | VRX_GB_CRIPPLED ) ) ) {
+		return qfalse;
+	}
+	return qtrue;
 }
 
 int CG_VRX_GoreBits( centity_t *cent ) {

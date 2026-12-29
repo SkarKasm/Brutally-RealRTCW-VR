@@ -106,6 +106,7 @@ typedef enum {
 	VRH_RARM,
 	VRH_LLEG,
 	VRH_RLEG,
+	VRH_GUN,        // the gun in his hands (g_gunShootOut), not him
 	VRH_COUNT
 } vrHitRegion_t;
 

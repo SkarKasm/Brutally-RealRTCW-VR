@@ -4640,6 +4640,11 @@ void CG_Player( centity_t *cent ) {
 		renderfx |= RF_SHADOW_PLANE;
 	}
 	renderfx |= RF_LIGHTING_ORIGIN;         // use the same origin for all
+	// RealRTCW-VR: his right hand shot through, he holds his pistol in his left: drawn mirrored
+	if ( CG_VRX_Lefty( cent ) ) {
+		renderfx |= RF_VR_MIRRORED;
+		VectorNegate( legs.axis[1], legs.axis[1] );
+	}
 
 	// set renderfx for accessories
 	acc.renderfx    = renderfx;

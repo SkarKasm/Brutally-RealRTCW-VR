@@ -35,6 +35,9 @@ the Free Software Foundation, either version 3 of the License, or
 static vmCvar_t vrxCvars[VRX_COUNT];
 static vmCvar_t g_vrx;
 static vmCvar_t g_bleedOut;      // wounds that bleed him out over time (G_VRX_Bleed)
+static vmCvar_t g_surrenderFlee; // a man who gave up makes a run for it (G_VRX_CaptiveFrame)
+static vmCvar_t g_handDisarm;    // a hand shot through: his gun drops, a pistol in the other hand (G_VRX_HandShot)
+static vmCvar_t g_gunShootOut;   // a round into the gun he holds knocks it out of his hands (G_VRX_GunShotOut)
 static const char *vrxNames[VRX_COUNT] = {
 	"g_gore",
 	"g_shotReactions",
@@ -58,12 +61,23 @@ static gentity_t *G_VRX_Marker( gentity_t *body, qboolean create );
 static gentity_t *G_VRX_SpawnHead( gentity_t *body, const vec3_t pos, gentity_t *by );
 static void G_VRX_DropWeapon( gentity_t *e, cast_state_t *cs );
 static void G_VRX_Disarm( gentity_t *targ );
+static qboolean G_VRX_GunShotOut( gentity_t *targ, gentity_t *attacker, const vec3_t dir, const vec3_t point );
+static qboolean G_VRX_HandShot( gentity_t *targ, gentity_t *attacker, int hand, const vec3_t dir, const vec3_t point );
+static void G_VRX_Surrender( gentity_t *e, cast_state_t *cs );
+static qboolean G_VRX_BulletMod( int mod );
 static void G_VRX_DisarmFrame( void );
 static void G_VRX_DisarmItemFree( int n );
 static int vrxDisarmed[MAX_CLIENTS];        // the weapon he dropped (0: none)
 static int vrxDisarmItem[MAX_CLIENTS];      // where it lies: its entity (0: none)
 static int vrxPickupAt[MAX_CLIENTS];        // stooping for it: he has it then
 static void G_VRX_SurvivalTest( void );
+static void G_VRX_CaptiveFrame( void );
+char *AIFunc_AvoidDanger( cast_state_t *cs );      // (ai_cast_funcs.c)
+static int vrxRunAt[MAX_CLIENTS];           // gave up: makes a run for it then (0: never)
+static int vrxRunning[MAX_CLIENTS];         // running since (0: hands up)
+static int vrxUnseenAt[MAX_CLIENTS];        // running: out of the players' sight since
+static int vrxStillSince[MAX_CLIENTS];      // running: hasn't got anywhere since
+static vec3_t vrxRunFrom[MAX_CLIENTS];      // (where he was then)
 static void G_VRX_BleedFrame( void );
 static void G_VRX_Bleed( gentity_t *targ, gentity_t *attacker, const vec3_t point, int region, int mod, qboolean headshot );
 
@@ -80,6 +94,9 @@ static void G_VRX_Register( void ) {
 	}
 	trap_Cvar_Register( &g_vrx, "g_vrx", VRX_DEFAULTS, CVAR_SERVERINFO );
 	trap_Cvar_Register( &g_bleedOut, "g_bleedOut", "1", CVAR_ARCHIVE );
+	trap_Cvar_Register( &g_surrenderFlee, "g_surrenderFlee", "1", CVAR_ARCHIVE );
+	trap_Cvar_Register( &g_handDisarm, "g_handDisarm", "1", CVAR_ARCHIVE );
+	trap_Cvar_Register( &g_gunShootOut, "g_gunShootOut", "1", CVAR_ARCHIVE );
 	vrxRegistered = qtrue;
 }
 
@@ -106,6 +123,10 @@ void G_VRX_Frame( void ) {
 	G_VRX_ScreamFrame();
 	G_VRX_GhostFrame();
 	G_VRX_DisarmFrame();
+	trap_Cvar_Update( &g_surrenderFlee );
+	trap_Cvar_Update( &g_handDisarm );
+	trap_Cvar_Update( &g_gunShootOut );
+	G_VRX_CaptiveFrame();
 	G_VRX_SurvivalTest();     // (test aid, cheats only)
 }
 
@@ -285,6 +306,7 @@ static int vrxHitEnt = -1;
 static int vrxHitRegion;
 static vec3_t vrxHitPoint;
 static qboolean vrxHitHeadTop;      // a head hit in its upper half: eyes and up (the lethal one)
+static int vrxHitHand;              // and a hand in it: 1 his left, 2 his right (the region is still that arm)
 
 // where the ray o + t d (d unit, t up to maxT) first meets the capsule a-b of radius r
 static qboolean G_VRX_RayCapsule( const vec3_t o, const vec3_t d, float maxT, const vec3_t a, const vec3_t b, float r, float *tOut ) {
@@ -337,7 +359,7 @@ static int G_VRX_BodyTrace( gentity_t *e, const vec3_t start, const vec3_t end, 
 	vec3_t pt[VRB_GROUPS * 4], d, u, a, b, up, right, fwd, groin, headUp, headC;
 	orientation_t or;
 	float maxT, t, best = 1e9f, groinT = 1e9f;
-	int g, k, region = VRH_NONE;
+	int g, k, region = VRH_NONE, hand = 0;
 
 	for ( g = 0; g < VRB_GROUPS; g++ ) {
 		if ( !trap_GetTag( e->s.number, va( "vrcaps:%i", g ), &or ) ) {
@@ -377,6 +399,23 @@ static int G_VRX_BodyTrace( gentity_t *e, const vec3_t start, const vec3_t end, 
 		if ( G_VRX_RayCapsule( start, d, maxT, pt[hand], b, 2.4f, &t ) && t < best ) {
 			best = t;
 			region = k ? VRH_RARM : VRH_LARM;
+			hand = k ? 2 : 1;
+		}
+	}
+	// the gun in his hands: from his right hand along where he aims, the stock behind the hand,
+	// the barrel out in front (a pistol only the front of it)
+	if ( e->client && e->client->ps.weapon > WP_NONE && e->client->ps.weapon != WP_KNIFE && e->aiCharacter &&
+		 !( G_VRX_GoreBits( e ) & ( VRX_GB_SURRENDER | VRX_GB_CRIPPLED | VRX_GB_DOWNED ) ) ) {
+		vec3_t aim, gs, ge;
+		qboolean pistol = e->client->ps.weapon == WP_LUGER || e->client->ps.weapon == WP_COLT ||
+						  e->client->ps.weapon == WP_TT33 || e->client->ps.weapon == WP_SILENCER;
+		AngleVectors( e->client->ps.viewangles, aim, NULL, NULL );
+		VectorMA( pt[VRB_RHAND], pistol ? 0.0f : -7.0f, aim, gs );
+		VectorMA( pt[VRB_RHAND], pistol ? 7.0f : 24.0f, aim, ge );
+		if ( G_VRX_RayCapsule( start, d, maxT, gs, ge, pistol ? 1.6f : 1.8f, &t ) && t < best - 0.5f ) {
+			best = t;
+			region = VRH_GUN;
+			hand = 0;
 		}
 	}
 	// the groin: between the tops of the thighs, a little down and forward
@@ -388,9 +427,10 @@ static int G_VRX_BodyTrace( gentity_t *e, const vec3_t start, const vec3_t end, 
 		VectorScale( groin, 0.5f, groin );
 		VectorMA( groin, -4.0f, up, groin );
 		VectorMA( groin, 2.5f, fwd, groin );
-		if ( G_VRX_RayCapsule( start, d, maxT, groin, groin, 3.6f, &groinT ) && groinT < best + 3.0f ) {
+		if ( G_VRX_RayCapsule( start, d, maxT, groin, groin, 3.6f, &groinT ) && groinT < best + 3.0f && region != VRH_GUN ) {
 			best = groinT < best ? groinT : best;
 			region = VRH_GROIN;
+			hand = 0;
 		}
 	}
 	if ( region == VRH_NONE ) {
@@ -399,6 +439,7 @@ static int G_VRX_BodyTrace( gentity_t *e, const vec3_t start, const vec3_t end, 
 	VectorMA( start, best, d, hit );
 	vrxHitEnt = e->s.number;
 	vrxHitRegion = region;
+	vrxHitHand = hand;
 	vrxHitHeadTop = qfalse;
 	if ( region == VRH_HEAD ) {
 		// the upper half of the head and face, its own hit box. The ball sits on the head bone
@@ -510,6 +551,11 @@ int G_VRX_HitRegion( gentity_t *targ, const vec3_t point ) {
 		return VRH_NONE;
 	}
 	return vrxHitRegion;
+}
+
+// and through one of his hands: 1 his left, 2 his right (0: no, or not known)
+static int G_VRX_HitHand( gentity_t *targ, const vec3_t point ) {
+	return G_VRX_HitRegion( targ, point ) == VRH_LARM || G_VRX_HitRegion( targ, point ) == VRH_RARM ? vrxHitHand : 0;
 }
 
 // the shot that hit targ at point went into the upper half of his head (eyes and up): -1 not known
@@ -1277,6 +1323,12 @@ int G_VRX_Hit( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker, const
 	int region;
 
 	vrxExecution = qfalse;
+	// a round into the gun in his hands, not him: it's knocked out of them (G_VRX_GunShotOut)
+	if ( targ->client && targ->aiCharacter && targ->health > 0 && point && attacker && attacker->client &&
+		 !attacker->aiCharacter && attacker != targ && G_VRX_BulletMod( mod ) && G_VRX_HitRegion( targ, point ) == VRH_GUN &&
+		 G_VRX_GunShotOut( targ, attacker, dir, point ) ) {
+		return 0;
+	}
 	// (a knife into someone still alive: the head can't come off for this blow, even if it kills
 	// him, only once he's lying dead, G_VRX_Decap_f)
 	if ( targ->client && targ->aiCharacter && targ->health > 0 && G_VRX_Knife( mod ) && targ->s.number < MAX_CLIENTS ) {
@@ -1308,9 +1360,15 @@ int G_VRX_Hit( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker, const
 	if ( targ->client && targ->aiCharacter && targ->health > 0 && take > 0 && take < targ->health && mod != MOD_UNKNOWN &&
 		 !G_VRX_Blast( mod ) && attacker && attacker->client && attacker != targ && !G_VRX_Boss( targ ) ) {
 		G_VRX_Stun( targ, attacker, point && G_VRX_HitRegion( targ, point ) == VRH_CHEST );
-		// shot in the arm he holds it with: it drops from his hand, and he picks it up again once
-		// he's himself (G_VRX_DisarmFrame)
-		if ( point && G_VRX_HitRegion( targ, point ) == VRH_RARM ) {
+		// a hand shot through: his gun drops, and he fights on with a pistol in the other hand; both
+		// hands, he gives up (G_VRX_HandShot). Shot in the arm he holds it with: it drops from his
+		// hand, and he picks it up again once he's himself (G_VRX_DisarmFrame)
+		if ( point && !attacker->aiCharacter && G_VRX_BulletMod( mod ) && G_VRX_HitHand( targ, point ) &&
+			 G_VRX_HandShot( targ, attacker, G_VRX_HitHand( targ, point ), dir, point ) ) {
+			if ( targ->health <= 0 || !targ->inuse ) {
+				return 0;
+			}
+		} else if ( point && G_VRX_HitRegion( targ, point ) == VRH_RARM ) {
 			G_VRX_Disarm( targ );
 		}
 	}
@@ -2161,6 +2219,7 @@ static void G_VRX_MarkersFrame( void ) {
 		body = &g_entities[e->s.otherEntityNum2];
 		if ( !body->inuse || !body->client ||
 			 ( body->health > 0 && !( e->s.density & ( VRX_GB_SCARED | VRX_GB_SURRENDER | VRX_GB_CRIPPLED | VRX_GB_DOWNED ) ) &&
+			   !e->s.weapon &&
 			   !( e->s.time && level.time < e->s.time + VRX_GROIN_MS + 500 ) &&
 			   !( body->s.number < MAX_CLIENTS && ( level.time < vrxStunUntil[body->s.number] + 1000 ||
 													level.time < vrxUpAt[body->s.number] + 1000 ) ) ) ) {
@@ -2409,6 +2468,8 @@ void G_VRX_Revive( gentity_t *ent ) {
 	vrxUpAt[n] = 0;
 	vrxDisarmed[n] = 0;
 	vrxPickupAt[n] = 0;
+	vrxRunAt[n] = 0;
+	vrxRunning[n] = 0;
 	G_VRX_DisarmItemFree( n );
 	ent->r.svFlags &= ~SVF_NOCLIENT;        // (a body that had gone, G_VRX_BodyGone)
 	cs = AICast_GetCastState( n );
@@ -2611,10 +2672,386 @@ void G_VRX_BodyGone( gentity_t *ent ) {
 }
 
 static void G_VRX_Surrender( gentity_t *e, cast_state_t *cs ) {
+	int n = e->s.number;
+
 	G_VRX_DropWeapon( e, cs );
 	cs->noAttackTime = level.time + 3600000;    // for good
 	cs->pauseTime = level.time + 3600000;       // stays where they are
 	G_VRX_AddGoreBits( e, VRX_GB_SURRENDER );
+	if ( n > 0 && n < MAX_CLIENTS ) {
+		// a few seconds later he makes a run for it (G_VRX_CaptiveFrame)
+		vrxRunning[n] = 0;
+		vrxUnseenAt[n] = 0;
+		vrxRunAt[n] = level.time + 2500 + (int)( random() * 3500 );
+	}
+}
+
+
+/*
+=================
+G_VRX_BulletMod
+
+A round from a gun: not a blast, a blade, a boot, fire or anything else.
+=================
+*/
+static qboolean G_VRX_BulletMod( int mod ) {
+	switch ( mod ) {
+	case MOD_UNKNOWN:
+	case MOD_KICKED:
+	case MOD_FLAMETHROWER:
+	case MOD_FLAMETRAP:
+	case MOD_TESLA:
+	case MOD_FALLING:
+	case MOD_CRUSH:
+	case MOD_SUICIDE:
+	case MOD_TRIGGER_HURT:
+	case MOD_WATER:
+	case MOD_SLIME:
+	case MOD_LAVA:
+	case MOD_POISONGAS:
+	case MOD_MONSTER_MELEE:
+		return qfalse;
+	default:
+		return !G_VRX_Blast( mod ) && !G_VRX_Knife( mod );
+	}
+}
+
+/*
+=================
+G_VRX_Sidearm, G_VRX_ThrowWeapon
+
+The pistol a man draws when his gun's gone (his side's own), and the gun he had, thrown out of his
+hands as anyone's dropped weapon: there for the taking, kept as SP keeps a dead man's gun.
+=================
+*/
+static int G_VRX_Pistol( gentity_t *e ) {
+	return e->aiTeam == AITEAM_ALLIES ? WP_COLT : WP_LUGER;
+}
+
+static qboolean G_VRX_IsPistol( int w ) {
+	return w == WP_LUGER || w == WP_COLT || w == WP_TT33 || w == WP_SILENCER;
+}
+
+static void G_VRX_ThrowWeapon( gentity_t *e, cast_state_t *cs, const vec3_t dir, const vec3_t point, float speed ) {
+	int w = e->client->ps.weapon, n = e->s.number;
+	gitem_t *item = w > WP_NONE ? BG_FindItemForWeapon( w ) : NULL;
+	vec3_t org, vel;
+
+	if ( n > 0 && n < MAX_CLIENTS && !vrxWeaponsSaved[n] ) {
+		memcpy( vrxSavedWeapons[n], e->client->ps.weapons, sizeof( vrxSavedWeapons[0] ) );
+		vrxWeaponsSaved[n] = qtrue;
+	}
+	if ( item && g_gametype.integer != GT_SURVIVAL ) {
+		if ( point ) {
+			VectorCopy( point, org );
+		} else {
+			VectorCopy( e->r.currentOrigin, org );
+			org[2] += 26;
+		}
+		VectorSet( vel, crandom() * 40, crandom() * 40, 110 + random() * 60 );
+		if ( dir ) {
+			VectorMA( vel, speed, dir, vel );
+		}
+		{
+			gentity_t *drop;
+#ifdef VR_NET_HANDS
+			drop = LaunchItem( item, org, vel, n );
+#else
+			drop = LaunchItem( item, org, vel );
+#endif
+			if ( drop ) {
+				drop->think = NULL;
+				drop->nextthink = 0;
+			}
+		}
+	}
+	if ( w > WP_NONE ) {
+		COM_BitClear( e->client->ps.weapons, w );
+	}
+	e->client->ps.weapon = WP_NONE;
+	cs->weaponNum = WP_NONE;
+}
+
+// draws his pistol (he has one, or a soldier's own): qfalse if the gun he lost was it
+static qboolean G_VRX_DrawSidearm( gentity_t *e, cast_state_t *cs, int lost ) {
+	int p = G_VRX_Pistol( e );
+
+	if ( G_VRX_IsPistol( lost ) ) {
+		return qfalse;
+	}
+	COM_BitSet( e->client->ps.weapons, p );
+	Add_Ammo( e, p, 64, qtrue );
+	e->client->ps.weapon = p;
+	cs->weaponNum = p;
+	if ( cs->noAttackTime < level.time + 900 ) {
+		cs->noAttackTime = level.time + 900;    // (it takes him a moment)
+	}
+	return qtrue;
+}
+
+/*
+=================
+G_VRX_GunShotOut (g_gunShootOut)
+
+The player's round went into the gun in an enemy's hands, not into him: it's knocked out of them,
+thrown along the shot, and lies there for the taking. He draws his pistol and fights on; it was
+his pistol, he has nothing left and gives up.
+=================
+*/
+static qboolean G_VRX_GunShotOut( gentity_t *targ, gentity_t *attacker, const vec3_t dir, const vec3_t point ) {
+	cast_state_t *cs = AICast_GetCastState( targ->s.number );
+	int n = targ->s.number, lost;
+
+	if ( !g_gunShootOut.integer || !cs || n <= 0 || n >= MAX_CLIENTS || !targ->client || targ->client->ps.weapon <= WP_NONE ||
+		 !VRX_HUMAN_MALE( targ->aiCharacter ) || !G_VRX( VRX_REACTIONS ) || G_VRX_Boss( targ ) || G_VRX_Downed( targ ) ||
+		 vrxDisarmed[n] ) {
+		return qfalse;
+	}
+	lost = targ->client->ps.weapon;
+	G_VRX_ThrowWeapon( targ, cs, dir, point, 260 );
+	G_Sound( targ, G_SoundIndex( "sound/weapons/ricochet.wav" ) );
+	if ( trap_Cvar_VariableIntegerValue( "vr_debug" ) == 9 ) {
+		G_Printf( "VR hands: %i gun shot out of his hands (%i)\n", n, lost );
+	}
+	if ( !G_VRX_DrawSidearm( targ, cs, lost ) ) {
+		G_VRX_Surrender( targ, cs );
+		return qtrue;
+	}
+	G_VRX_Stun( targ, attacker, qfalse );
+	return qtrue;
+}
+
+/*
+=================
+G_VRX_HandShot (g_handDisarm)
+
+A hand shot through: the gun drops from his hands and he fights on with his pistol in the other
+hand (his right hand gone, the cgame draws him mirrored: marker s.weapon, 1 left 2 right). Both
+hands: he gives up. qtrue: dealt with (the hit still does its damage).
+=================
+*/
+static qboolean G_VRX_HandShot( gentity_t *targ, gentity_t *attacker, int hand, const vec3_t dir, const vec3_t point ) {
+	cast_state_t *cs = AICast_GetCastState( targ->s.number );
+	gentity_t *m;
+	int n = targ->s.number, lost;
+
+	if ( !g_handDisarm.integer || !cs || n <= 0 || n >= MAX_CLIENTS || !targ->client || hand < 1 || hand > 2 ||
+		 !VRX_HUMAN_MALE( targ->aiCharacter ) || !G_VRX( VRX_REACTIONS ) || G_VRX_Boss( targ ) || G_VRX_Downed( targ ) ||
+		 ( G_VRX_GoreBits( targ ) & ( VRX_GB_SURRENDER | VRX_GB_CRIPPLED ) ) ) {
+		return qfalse;
+	}
+	m = G_VRX_Marker( targ, qtrue );
+	if ( m->s.weapon & hand ) {
+		return qfalse;      // that one's been shot already
+	}
+	m->s.weapon |= hand;
+	lost = targ->client->ps.weapon;
+	if ( vrxDisarmed[n] ) {
+		G_VRX_DisarmItemRelease( n );       // (the one he'd have gone back for)
+		vrxDisarmed[n] = 0;
+		vrxPickupAt[n] = 0;
+	}
+	if ( trap_Cvar_VariableIntegerValue( "vr_debug" ) == 9 ) {
+		G_Printf( "VR hands: %i shot through the %s hand\n", n, hand == 2 ? "right" : "left" );
+	}
+	if ( m->s.weapon == 3 ) {
+		G_VRX_Surrender( targ, cs );        // both: nothing to hold a gun with
+		return qtrue;
+	}
+	if ( lost > WP_NONE && !G_VRX_IsPistol( lost ) ) {
+		G_VRX_ThrowWeapon( targ, cs, dir, NULL, 60 );
+		G_VRX_DrawSidearm( targ, cs, lost );
+	} else if ( lost <= WP_NONE ) {
+		G_VRX_DrawSidearm( targ, cs, WP_NONE );
+	}
+	// (a pistol he had he keeps, in the hand he has left)
+	return qtrue;
+}
+
+/*
+=================
+G_VRX_CaptiveFrame (g_surrenderFlee)
+
+A man who gave up makes a run for it a few seconds later, when no player is aiming at him (or
+after six seconds more anyway): away from the nearest player, to somewhere he can't be seen from
+(the AI's own run from a grenade, AIFunc_AvoidDanger), hands down. He never fights again. Cornered,
+or with nowhere to go, he puts his hands up again and tries again later. Out of sight and far
+enough for a few seconds, he's got away: gone. Shot as he runs, he's shot.
+=================
+*/
+static gentity_t *G_VRX_NearestPlayer( gentity_t *e, float *dist ) {
+	gentity_t *best = NULL, *p;
+	float d, bd = 1e9f;
+	int i;
+
+	for ( i = 0; i < level.maxclients; i++ ) {
+		p = &g_entities[i];
+		if ( p->inuse && p->client && !p->aiCharacter && p->health > 0 &&
+			 ( d = Distance( p->r.currentOrigin, e->r.currentOrigin ) ) < bd ) {
+			bd = d;
+			best = p;
+		}
+	}
+	*dist = bd;
+	return best;
+}
+
+static qboolean G_VRX_AimedAt( gentity_t *e ) {
+	vec3_t fwd, to, eye;
+	int i;
+
+	for ( i = 0; i < level.maxclients; i++ ) {
+		gentity_t *p = &g_entities[i];
+		if ( !p->inuse || !p->client || p->aiCharacter || p->health <= 0 ) {
+			continue;
+		}
+		VectorCopy( p->client->ps.origin, eye );
+		eye[2] += p->client->ps.viewheight;
+		AngleVectors( p->client->ps.viewangles, fwd, NULL, NULL );
+		VectorSubtract( e->r.currentOrigin, eye, to );
+		to[2] += 24;
+		if ( VectorNormalize( to ) > 0 && DotProduct( fwd, to ) > 0.97f ) {
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
+static qboolean G_VRX_SeenByPlayer( gentity_t *e ) {
+	vec3_t eye, chest;
+	trace_t tr;
+	int i;
+
+	VectorCopy( e->r.currentOrigin, chest );
+	chest[2] += 24;
+	for ( i = 0; i < level.maxclients; i++ ) {
+		gentity_t *p = &g_entities[i];
+		if ( !p->inuse || !p->client || p->aiCharacter || p->health <= 0 ) {
+			continue;
+		}
+		VectorCopy( p->client->ps.origin, eye );
+		eye[2] += p->client->ps.viewheight;
+		if ( !trap_InPVS( eye, chest ) ) {
+			continue;
+		}
+		trap_Trace( &tr, eye, NULL, NULL, chest, p->s.number, MASK_SOLID );
+		if ( tr.fraction >= 1.0f ) {
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
+static void G_VRX_HandsUpAgain( gentity_t *e, cast_state_t *cs ) {
+	gentity_t *m = G_VRX_Marker( e, qtrue );
+	int n = e->s.number;
+
+	vrxRunning[n] = 0;
+	vrxUnseenAt[n] = 0;
+	vrxRunAt[n] = level.time + 4000 + (int)( random() * 5000 );
+	m->s.density &= ~VRX_GB_SCARED;
+	m->s.density |= VRX_GB_SURRENDER;
+	cs->dangerEntityValidTime = 0;
+	cs->pauseTime = level.time + 3600000;
+	cs->noAttackTime = level.time + 3600000;
+	AIFunc_DefaultStart( cs );
+}
+
+static void G_VRX_CaptiveFrame( void ) {
+	int n;
+
+	for ( n = 1; n < MAX_CLIENTS && n < level.maxclients; n++ ) {
+		gentity_t *e = &g_entities[n], *p, *m;
+		cast_state_t *cs;
+		float dist;
+
+		if ( !vrxRunAt[n] ) {
+			continue;
+		}
+		m = e->inuse ? G_VRX_Marker( e, qfalse ) : NULL;
+		if ( !e->inuse || !e->client || !e->aiCharacter || e->health <= 0 || !m ||
+			 !( m->s.density & ( VRX_GB_SURRENDER | VRX_GB_SCARED ) ) || ( m->s.density & ( VRX_GB_DOWNED | VRX_GB_CRIPPLED ) ) ) {
+			vrxRunAt[n] = 0;
+			vrxRunning[n] = 0;
+			continue;
+		}
+		cs = AICast_GetCastState( n );
+		p = G_VRX_NearestPlayer( e, &dist );
+		if ( !cs || !p ) {
+			continue;
+		}
+		cs->noAttackTime = level.time + 3600000;    // never fights again
+		if ( !vrxRunning[n] ) {
+			if ( !g_surrenderFlee.integer || level.time < vrxRunAt[n] ||
+				 ( level.time < vrxRunAt[n] + 6000 && G_VRX_AimedAt( e ) ) ) {
+				continue;
+			}
+			if ( !AICast_GetTakeCoverPos( cs, p->s.number, p->r.currentOrigin, cs->takeCoverPos ) ) {
+				vrxRunAt[n] = level.time + 4000;    // nowhere to run
+				continue;
+			}
+			vrxRunning[n] = level.time;
+			vrxUnseenAt[n] = 0;
+			vrxStillSince[n] = level.time;
+			VectorCopy( e->r.currentOrigin, vrxRunFrom[n] );
+			m->s.density &= ~VRX_GB_SURRENDER;      // hands down, and run
+			m->s.density |= VRX_GB_SCARED;
+			cs->pauseTime = 0;
+			cs->castScriptStatus.scriptNoMoveTime = 0;
+			cs->dangerEntity = p->s.number;
+			VectorCopy( p->r.currentOrigin, cs->dangerEntityPos );
+			cs->dangerEntityValidTime = level.time + 3600000;
+			cs->dangerDist = 2048;
+			cs->dangerEntityTimestamp = level.time;
+			cs->takeCoverTime = level.time + 3600000;
+			AIFunc_AvoidDangerStart( cs );
+			if ( trap_Cvar_VariableIntegerValue( "vr_debug" ) == 9 ) {
+				G_Printf( "VR captive: %i makes a run for it\n", n );
+			}
+			continue;
+		}
+		// running: away from wherever the player is now
+		VectorCopy( p->r.currentOrigin, cs->dangerEntityPos );
+		cs->dangerEntity = p->s.number;
+		cs->dangerEntityValidTime = level.time + 3600000;
+		if ( Distance( e->r.currentOrigin, vrxRunFrom[n] ) > 48 ) {
+			VectorCopy( e->r.currentOrigin, vrxRunFrom[n] );
+			vrxStillSince[n] = level.time;
+		}
+		if ( dist > 700 && !G_VRX_SeenByPlayer( e ) ) {
+			if ( !vrxUnseenAt[n] ) {
+				vrxUnseenAt[n] = level.time;
+			} else if ( level.time - vrxUnseenAt[n] > 4000 ) {
+				// got away: gone (unseen, so nobody hears or sees it; the mission counts him gone)
+				if ( trap_Cvar_VariableIntegerValue( "vr_debug" ) == 9 ) {
+					G_Printf( "VR captive: %i got away\n", n );
+				}
+				vrxRunAt[n] = 0;
+				vrxRunning[n] = 0;
+				G_VRX_BodyGone( e );
+				G_Damage( e, NULL, NULL, NULL, NULL, 100000, DAMAGE_NO_PROTECTION | DAMAGE_NO_KNOCKBACK, MOD_SUICIDE );
+				continue;
+			}
+		} else {
+			vrxUnseenAt[n] = 0;
+		}
+		// got nowhere for a while, with the player still near: cornered
+		if ( level.time - vrxStillSince[n] > 3000 && dist < 1400 && !vrxUnseenAt[n] ) {
+			if ( !AICast_GetTakeCoverPos( cs, p->s.number, p->r.currentOrigin, cs->takeCoverPos ) ||
+				 level.time - vrxStillSince[n] > 6000 ) {
+				if ( trap_Cvar_VariableIntegerValue( "vr_debug" ) == 9 ) {
+					G_Printf( "VR captive: %i cornered, hands up again\n", n );
+				}
+				G_VRX_HandsUpAgain( e, cs );
+				continue;
+			}
+			vrxStillSince[n] = level.time;
+			AIFunc_AvoidDangerStart( cs );
+		}
+		if ( cs->aifunc != AIFunc_AvoidDanger ) {
+			AIFunc_AvoidDangerStart( cs );
+		}
+	}
 }
 
 static void G_VRX_HeadScare( vrxThrown_t *t, gentity_t *head ) {
