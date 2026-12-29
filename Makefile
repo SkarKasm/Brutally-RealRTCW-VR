@@ -2704,6 +2704,7 @@ Q3CGOBJ_ = \
   $(B)/$(BASEGAME)/cgame/cg_vrcomfort.o \
   $(B)/$(BASEGAME)/cgame/cg_vrextras.o   $(B)/$(BASEGAME)/cgame/cg_vrgore.o \
   $(B)/$(BASEGAME)/cgame/cg_vrblood.o \
+  $(B)/$(BASEGAME)/cgame/cg_killcam.o \
   $(B)/$(BASEGAME)/cgame/cg_weapons.o \
   $(B)/$(BASEGAME)/ui/ui_shared.o \
   \

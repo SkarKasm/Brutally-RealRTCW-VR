@@ -38,6 +38,8 @@ static vmCvar_t g_bleedOut;      // wounds that bleed him out over time (G_VRX_B
 static vmCvar_t g_surrenderFlee; // a man who gave up makes a run for it (G_VRX_CaptiveFrame)
 static vmCvar_t g_handDisarm;    // a hand shot through: his gun drops, a pistol in the other hand (G_VRX_HandShot)
 static vmCvar_t g_gunShootOut;   // a round into the gun he holds knocks it out of his hands (G_VRX_GunShotOut)
+static vmCvar_t g_killCam;       // the kill cam for good kills (G_VRX_KillCam): the cgame shows it, the world waits
+static vmCvar_t g_killCamKills;  // and every this many of the player's kills besides (0: only the good ones)
 static const char *vrxNames[VRX_COUNT] = {
 	"g_gore",
 	"g_shotReactions",
@@ -72,6 +74,8 @@ static int vrxDisarmItem[MAX_CLIENTS];      // where it lies: its entity (0: non
 static int vrxPickupAt[MAX_CLIENTS];        // stooping for it: he has it then
 static void G_VRX_SurvivalTest( void );
 static void G_VRX_CaptiveFrame( void );
+static void G_VRX_KillCamFrame( void );
+static void G_VRX_KillCam( gentity_t *targ, gentity_t *attacker, const vec3_t dir, const vec3_t point, int mod, qboolean headshot );
 char *AIFunc_AvoidDanger( cast_state_t *cs );      // (ai_cast_funcs.c)
 static int vrxRunAt[MAX_CLIENTS];           // gave up: makes a run for it then (0: never)
 static int vrxRunning[MAX_CLIENTS];         // running since (0: hands up)
@@ -97,6 +101,8 @@ static void G_VRX_Register( void ) {
 	trap_Cvar_Register( &g_surrenderFlee, "g_surrenderFlee", "1", CVAR_ARCHIVE );
 	trap_Cvar_Register( &g_handDisarm, "g_handDisarm", "1", CVAR_ARCHIVE );
 	trap_Cvar_Register( &g_gunShootOut, "g_gunShootOut", "1", CVAR_ARCHIVE );
+	trap_Cvar_Register( &g_killCam, "g_killCam", "1", CVAR_ARCHIVE );
+	trap_Cvar_Register( &g_killCamKills, "g_killCamKills", "7", CVAR_ARCHIVE );
 	vrxRegistered = qtrue;
 }
 
@@ -126,7 +132,10 @@ void G_VRX_Frame( void ) {
 	trap_Cvar_Update( &g_surrenderFlee );
 	trap_Cvar_Update( &g_handDisarm );
 	trap_Cvar_Update( &g_gunShootOut );
+	trap_Cvar_Update( &g_killCam );
+	trap_Cvar_Update( &g_killCamKills );
 	G_VRX_CaptiveFrame();
+	G_VRX_KillCamFrame();
 	G_VRX_SurvivalTest();     // (test aid, cheats only)
 }
 
@@ -1594,6 +1603,7 @@ void G_VRX_Kill( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker, con
 	if ( !targ->client || !targ->aiCharacter ) {
 		return;
 	}
+	G_VRX_KillCam( targ, attacker, dir, point, mod, headshot );
 	// a blast close by tears the body open (head shots are the cgame's: cg_vrextras.c head wounds)
 	if ( VRX_HUMAN_MALE( targ->aiCharacter ) && G_VRX_HeavyBlast( mod, inflictor ) && G_VRX_OldGore( VRX_DISMEMBER ) &&
 		 ( !inflictor || Distance( inflictor->r.currentOrigin, targ->r.currentOrigin ) < 220.0f ) ) {
@@ -2866,6 +2876,142 @@ static qboolean G_VRX_HandShot( gentity_t *targ, gentity_t *attacker, int hand, 
 	}
 	// (a pistol he had he keeps, in the hand he has left)
 	return qtrue;
+}
+
+
+/*
+=================
+G_VRX_KillCam (g_killCam), G_VRX_KillCamDone_f, G_VRX_KillCamFrame
+
+A good kill of the player's with a gun (a scoped rifle's, a long shot, the last of those fighting
+him), or every g_killCamKills-th kill besides: his cgame is told ("vrkillcam") and shows it, a few
+seconds of the shot from outside (cg_killcam.c). While it does the world waits: nobody fights or
+moves, the player can't be hurt and doesn't move. His cgame says when it's done ("vrkillcamdone"),
+at once if it shows none (in VR it doesn't by default); after 15 s it's over anyway.
+=================
+*/
+#define VRX_CAM_MAX_MS      15000
+#define VRX_CAM_GAP_MS      15000   // not two in a row
+#define VRX_CAM_LONG        1950.0f // 75 m: a long shot
+
+static int vrxCamUntil, vrxCamClient = -1, vrxCamLast, vrxCamKills, vrxCamSavedFlags, vrxCamSavedPm;
+
+static qboolean G_VRX_ScopedMod( int mod ) {
+	return mod == MOD_SNIPERRIFLE || mod == MOD_DELISLESCOPE || mod == MOD_SNOOPERSCOPE;
+}
+
+// nobody else fighting the player near him: this was the last of them
+static qboolean G_VRX_LastFighter( gentity_t *dead, gentity_t *player ) {
+	int i;
+
+	for ( i = 1; i < level.maxclients; i++ ) {
+		gentity_t *e = &g_entities[i];
+		cast_state_t *cs;
+		if ( e == dead || !e->inuse || !e->client || !e->aiCharacter || e->health <= 0 || e->aiTeam == player->aiTeam ||
+			 e->aiInactive || ( G_VRX_GoreBits( e ) & ( VRX_GB_SURRENDER | VRX_GB_SCARED | VRX_GB_DOWNED ) ) ) {
+			continue;
+		}
+		cs = AICast_GetCastState( i );
+		if ( cs && cs->aiState >= AISTATE_COMBAT && Distance( e->r.currentOrigin, player->r.currentOrigin ) < 2500 ) {
+			return qfalse;
+		}
+	}
+	return qtrue;
+}
+
+static void G_VRX_KillCam( gentity_t *targ, gentity_t *attacker, const vec3_t dir, const vec3_t point, int mod, qboolean headshot ) {
+	vec3_t from;
+	float dist;
+	qboolean good;
+	int i;
+
+	if ( !g_killCam.integer || !attacker || !attacker->client || attacker->aiCharacter || attacker == targ || !point ||
+		 !G_VRX_BulletMod( mod ) || g_gametype.integer == GT_SURVIVAL || attacker->health <= 0 || vrxCamUntil ||
+		 targ->aiTeam == attacker->aiTeam || G_VRX_Boss( targ ) ) {
+		return;
+	}
+	vrxCamKills++;
+	VectorCopy( attacker->client->ps.origin, from );
+	from[2] += attacker->client->ps.viewheight;
+	dist = Distance( from, point );
+	good = ( G_VRX_ScopedMod( mod ) && dist > 600 ) || dist >= VRX_CAM_LONG || ( headshot && dist > 900 ) ||
+		   G_VRX_LastFighter( targ, attacker );
+	if ( !good && !( g_killCamKills.integer > 0 && vrxCamKills >= g_killCamKills.integer ) ) {
+		return;
+	}
+	if ( vrxCamLast && level.time < vrxCamLast + VRX_CAM_GAP_MS ) {
+		return;
+	}
+	vrxCamKills = 0;
+	vrxCamLast = level.time;
+	vrxCamClient = attacker->s.number;
+	vrxCamUntil = level.time + VRX_CAM_MAX_MS;
+	vrxCamSavedFlags = attacker->flags & ( FL_GODMODE | FL_NOTARGET );
+	vrxCamSavedPm = attacker->client->ps.pm_type;
+	attacker->flags |= FL_GODMODE | FL_NOTARGET;
+	trap_SendServerCommand( attacker->s.number, va( "vrkillcam %i %.1f %.1f %.1f %.1f %.1f %.1f %i %i %i", targ->s.number,
+						   from[0], from[1], from[2], point[0], point[1], point[2], mod, headshot ? 1 : 0, (int)( dist / 26.0f ) ) );
+	for ( i = 1; i < level.maxclients; i++ ) {
+		gentity_t *e = &g_entities[i];
+		cast_state_t *cs = e->inuse && e->aiCharacter ? AICast_GetCastState( i ) : NULL;
+		if ( cs && e->health > 0 ) {
+			if ( cs->pauseTime < vrxCamUntil ) {
+				cs->pauseTime = vrxCamUntil;
+			}
+			if ( cs->noAttackTime < vrxCamUntil ) {
+				cs->noAttackTime = vrxCamUntil;
+			}
+		}
+	}
+}
+
+static void G_VRX_KillCamEnd( void ) {
+	gentity_t *p = vrxCamClient >= 0 && vrxCamClient < MAX_CLIENTS ? &g_entities[vrxCamClient] : NULL;
+	int i;
+
+	if ( p && p->inuse && p->client ) {
+		p->flags &= ~( FL_GODMODE | FL_NOTARGET );
+		p->flags |= vrxCamSavedFlags;
+		if ( p->client->ps.pm_type == PM_FREEZE ) {
+			p->client->ps.pm_type = vrxCamSavedPm != PM_FREEZE ? vrxCamSavedPm : PM_NORMAL;
+		}
+	}
+	// the waiting's over: back to it (only what the cam held; a surrendered man stays as he is)
+	for ( i = 1; i < level.maxclients; i++ ) {
+		gentity_t *e = &g_entities[i];
+		cast_state_t *cs = e->inuse && e->aiCharacter ? AICast_GetCastState( i ) : NULL;
+		if ( cs && cs->pauseTime == vrxCamUntil ) {
+			cs->pauseTime = level.time;
+		}
+		if ( cs && cs->noAttackTime == vrxCamUntil ) {
+			cs->noAttackTime = level.time;
+		}
+	}
+	vrxCamUntil = 0;
+	vrxCamClient = -1;
+}
+
+void G_VRX_KillCamDone_f( gentity_t *ent ) {
+	if ( vrxCamUntil && ent && ent->s.number == vrxCamClient ) {
+		G_VRX_KillCamEnd();
+	}
+}
+
+static void G_VRX_KillCamFrame( void ) {
+	gentity_t *p;
+
+	if ( !vrxCamUntil ) {
+		return;
+	}
+	p = vrxCamClient >= 0 && vrxCamClient < MAX_CLIENTS ? &g_entities[vrxCamClient] : NULL;
+	if ( level.time >= vrxCamUntil || !p || !p->inuse || !p->client ) {
+		G_VRX_KillCamEnd();
+		return;
+	}
+	if ( p->client->ps.pm_type == PM_NORMAL ) {
+		vrxCamSavedPm = PM_NORMAL;
+		p->client->ps.pm_type = PM_FREEZE;      // he stands where he fired from
+	}
 }
 
 /*

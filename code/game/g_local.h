@@ -1024,6 +1024,7 @@ int G_VRX_Hit( gentity_t *targ, gentity_t *inflictor, gentity_t *attacker, const
 			   int mod, int take, qboolean headshot );
 void G_VRX_AddGoreBits( gentity_t *body, int bits );
 void G_VRX_Decap_f( gentity_t *ent );
+void G_VRX_KillCamDone_f( gentity_t *ent );
 void G_VRX_Severed_f( gentity_t *ent );
 void G_VRX_DownPos_f( gentity_t *ent );
 void G_VRX_Fell_f( gentity_t *ent );
