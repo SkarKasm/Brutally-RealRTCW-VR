@@ -2271,6 +2271,10 @@ void ClientCommand( int clientNum ) {
 		G_VRX_DownPos_f( ent );    // RealRTCW-VR: someone knocked down landed away from his body
 		return;
 	}
+	if ( Q_stricmp( cmd, "vrkillcamdone" ) == 0 ) {
+		G_VRX_KillCamDone_f( ent );
+		return;
+	}
 	if ( Q_stricmp( cmd, "vrdecap" ) == 0 ) {
 		G_VRX_Decap_f( ent );      // RealRTCW-VR: a knife through a dead body's neck
 		return;

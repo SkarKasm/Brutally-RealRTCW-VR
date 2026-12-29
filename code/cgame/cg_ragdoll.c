@@ -3027,10 +3027,10 @@ void CG_Ragdoll_Apply( centity_t *cent, refEntity_t *body ) {
 	} else {
 		// fixed steps (the same on every machine); one simulation per frame however many
 		// views draw it (both eyes and the HUD layer in VR)
-		if ( rd->simTime > cg.time || cg.time - rd->simTime > 1000 ) {
-			rd->simTime = cg.time;      // time went backwards (map restart) or a long pause
+		if ( rd->simTime > cg.physTime || cg.physTime - rd->simTime > 1000 ) {
+			rd->simTime = cg.physTime;  // time went backwards (map restart) or a long pause
 		}
-		while ( rd->simTime + RD_STEP_MS <= cg.time ) {
+		while ( rd->simTime + RD_STEP_MS <= cg.physTime ) {     // (the bodies' clock: the kill cam holds it)
 			rd->simTime += RD_STEP_MS;
 			if ( !rd->hb.asleep && steps < RD_MAX_STEPS ) {
 				RD_Step( rd, cent, grabPoint, grabbed );

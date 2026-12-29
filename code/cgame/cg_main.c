@@ -2910,6 +2910,7 @@ void CG_Init( int serverMessageNum, int serverCommandSequence ) {
 		cg_vrLoadGen++;
 		CG_VRX_NewLoad();
 		CG_VRGore_NewLoad();
+		CG_KillCam_Reset();
 	}
 
 	// clear everything

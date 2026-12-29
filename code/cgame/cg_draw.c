@@ -4272,6 +4272,10 @@ static void CG_Draw2D(stereoFrame_t stereoFrame) {
 
 	CG_VR_HandTweakDraw2D();    // RealRTCW-VR: the hand alignment readout (handtweak)
 
+	if ( CG_KillCam_Draw2D() ) {
+		return;                 // RealRTCW-VR: the kill cam's bars, no HUD
+	}
+
 	if ( cg_nohudChallenge.integer ) {
 		CG_DrawFlashBlend();    // (for fades)
 		CG_DrawWeapReticle();   // (for scopes)

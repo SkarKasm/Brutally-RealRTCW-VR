@@ -1739,6 +1739,9 @@ void CG_DrawActiveFrame( int serverTime, stereoFrame_t stereoView, qboolean demo
 	// update cg.predictedPlayerState
 	CG_PredictPlayerState();
 
+	// the kill cam's clock first: the bodies' physics run on it (cg.physTime)
+	CG_KillCam_Clock();
+
 	// vr_physics: step the Jolt world before any body is drawn
 	CG_Physics_Frame();
 
@@ -1746,6 +1749,9 @@ void CG_DrawActiveFrame( int serverTime, stereoFrame_t stereoView, qboolean demo
 
 	// decide on third person view
     cg.renderingThirdPerson = cg_thirdPerson.integer /*|| (cg.snap->ps.stats[STAT_HEALTH] <= 0)*/;
+	if ( CG_KillCam_Active() ) {
+		cg.renderingThirdPerson = qtrue;    // RealRTCW-VR: the kill cam sees the player from outside
+	}
 
 	// build cg.refdef
 	inwater = CG_CalcViewValues();
@@ -1754,6 +1760,7 @@ void CG_DrawActiveFrame( int serverTime, stereoFrame_t stereoView, qboolean demo
 	
 	CG_CalcShakeCamera();
 	CG_ApplyShakeCamera();
+	CG_KillCam_View();      // RealRTCW-VR: the kill cam's camera instead
 
 	DEBUGTIME
 
@@ -1798,6 +1805,7 @@ void CG_DrawActiveFrame( int serverTime, stereoFrame_t stereoView, qboolean demo
 		CG_VRB_AddDrops();      // RealRTCW-VR: blood droplets
 		CG_VRX_AddLimbs();      // RealRTCW-VR: cut off limbs
 		CG_VRGore_AddPieces();  // and the voxel gore's
+		CG_KillCam_Add();       // the kill cam's bullet
 
 		DEBUGTIME
 

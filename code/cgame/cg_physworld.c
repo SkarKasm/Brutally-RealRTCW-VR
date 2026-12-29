@@ -416,7 +416,7 @@ void CG_Physics_Frame( void ) {
 		if ( !pwReady ) {
 			CG_Printf( "physics: Jolt isn't available, the old ragdolls are used\n" );
 		}
-		pwSimTime = cg.time;
+		pwSimTime = cg.physTime;
 	}
 	if ( !pwReady ) {
 		return;
@@ -424,8 +424,8 @@ void CG_Physics_Frame( void ) {
 
 	PW_Movers();
 	CG_Ragdoll_Purge();
-	if ( pwSimTime > cg.time || cg.time - pwSimTime > 1000 ) {
-		pwSimTime = cg.time;    // time went backwards (map restart) or a long pause
+	if ( pwSimTime > cg.physTime || cg.physTime - pwSimTime > 1000 ) {
+		pwSimTime = cg.physTime;    // time went backwards (map restart) or a long pause
 	}
 	// vr_realWeights: 8 ms steps (125 a second), else 16
 	stepMs = CG_Ragdoll_RealWeights() ? PW_STEP_MS / 2 : PW_STEP_MS;
@@ -442,7 +442,7 @@ void CG_Physics_Frame( void ) {
 	}
 	t0 = trap_Milliseconds();
 	pt0 = CG_VRPerf_Now();
-	while ( pwSimTime + stepMs <= cg.time ) {
+	while ( pwSimTime + stepMs <= cg.physTime ) {
 		pwSimTime += stepMs;
 		if ( steps < PW_MAX_STEPS * PW_STEP_MS / stepMs &&
 			 ( !steps || budget <= 0 || trap_Milliseconds() - t0 < budget ) ) {

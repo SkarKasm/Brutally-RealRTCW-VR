@@ -841,6 +841,7 @@ typedef struct {
 	int time;                   // this is the time value that the client
 								// is rendering at.
 	int oldTime;                // time at last frame, used for missile trails and prediction checking
+	int physTime;               // RealRTCW-VR: the bodies' physics clock, held or slowed by the kill cam (cg_killcam.c)
 
 	int physicsTime;            // either cg.snap->time or cg.nextSnap->time
 
@@ -2218,6 +2219,16 @@ void CG_DrawBigString2( int x, int y, const char *s, float alpha );
 void CG_DrawBigStringColor2( int x, int y, const char *s, vec4_t color );
 // END JOSEPH
 int CG_DrawStrlen( const char *str );
+
+// cg_killcam.c
+qboolean CG_KillCam_Active( void );
+void CG_KillCam_Command( void );
+void CG_KillCam_Clock( void );
+float CG_KillCam_Rate( void );
+void CG_KillCam_View( void );
+void CG_KillCam_Add( void );
+qboolean CG_KillCam_Draw2D( void );
+void CG_KillCam_Reset( void );
 
 float   *CG_FadeColor( int startMsec, int totalMsec );
 float *CG_TeamColor( int team );

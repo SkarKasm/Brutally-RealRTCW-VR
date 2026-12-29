@@ -924,6 +924,11 @@ static void CG_ServerCommand( void ) {
 		return;
 	}
 
+	if ( !strcmp( cmd, "vrkillcam" ) ) {
+		CG_KillCam_Command();       // RealRTCW-VR: a good kill, shown again (cg_killcam.c)
+		return;
+	}
+
 	if ( !strcmp( cmd, "hitMarker" ) ) {
 		const char *key = CG_Argv( 1 );
 		int num = atoi(key);
