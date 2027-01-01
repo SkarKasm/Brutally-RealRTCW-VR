@@ -1,4 +1,4 @@
-Brutally RealRTCW VR for standalone Quest 3 / 3S, version 0.22 (test build)
+Brutally RealRTCW VR for standalone Quest 3 / 3S, version 0.23 (test build)
 ===========================================================================
 
 The PC mod running on the headset itself, no PC or cable needed while you play.
@@ -16,6 +16,15 @@ If the game slows down in big fights, set Gore detail to Medium or Low in the la
 settings, or turn the hit reactions off with the extra console command
 +set vr_activeRagdolls 0
 or RealBlood's runs off with +set vr_bloodRuns 0
+
+New in 0.23:
+  - The PC's blood and gore on the headset: the voxel gore is on (wounds open the body, the
+    real skeleton, skull and organs inside it, blood that runs down bodies and walls), with
+    the PC's speed work: big wounds drawn in batches, wounds worked out on a thread of their
+    own, less detail on bodies further off. Voxels are coarser than the PC's to fit the
+    headset (vr_goreVoxel 0.6). Saved settings from older builds get g_voxelGore 1 once.
+    If it's too slow: Gore detail Medium or Low in the launcher, or +set g_voxelGore 0.
+  - The dead lie where they were thrown, not dragged back to where they died.
 
 New in 0.22 (MoH Brutal Assault's newer features, as in the PC build of Dec 29):
   - Shot deaths act out the game's death animation as the body goes limp; a staggering man's
