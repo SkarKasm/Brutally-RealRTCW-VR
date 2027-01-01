@@ -408,7 +408,11 @@ void CG_VRGore_Init( void ) {
 	// (vrgHeadNames stay: heads are registered before this, and again only for new clients)
 	memset( vrgEnts, 0, sizeof( vrgEnts ) );
 	memset( vrgPieces, 0, sizeof( vrgPieces ) );
+#ifdef __ANDROID__
+	trap_Cvar_Register( &vr_goreCell, "vr_goreVoxel", "0.6", CVAR_LATCH );   // voxel size, units (Quest: coarser, for its CPU)
+#else
 	trap_Cvar_Register( &vr_goreCell, "vr_goreVoxel", "0.4", CVAR_LATCH );   // voxel size, units (1 cm)
+#endif
 	trap_Cvar_Register( &vr_goreDebug, "vr_goreDebug", "0", 0 );
 	trap_Cvar_Register( &vr_bloodRuns, "vr_bloodRuns", "1", CVAR_ARCHIVE );
 	trap_Cvar_Register( &vr_goreDetail, "vr_goreDetail", "1", CVAR_ARCHIVE );

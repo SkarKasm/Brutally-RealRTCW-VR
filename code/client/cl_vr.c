@@ -1472,6 +1472,11 @@ void CL_VR_Init( void ) {
 			Cvar_Set( "vr_activeRagdolls", "1" );
 			Cvar_Set( "vr_questDefaults", "1" );
 		}
+		// 2 (0.23): the voxel gore on, the blood that opens bodies and runs (it was off on Quest)
+		if ( qd->integer < 2 ) {
+			Cvar_Set( "g_voxelGore", "1" );
+			Cvar_Set( "vr_questDefaults", "2" );
+		}
 	}
 #endif
 	vr_hudWidth = Cvar_Get( "vr_hudWidth", "1.5", CVAR_ARCHIVE );

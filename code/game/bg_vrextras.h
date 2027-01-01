@@ -40,7 +40,7 @@ typedef enum {
 } vrExtra_t;
 
 #ifdef __ANDROID__
-#define VRX_DEFAULTS    "11111221200"    // Quest: as the PC, but the voxel gore off (too heavy for the headset)
+#define VRX_DEFAULTS    "11111221201"    // Quest: as the PC (0.23: the voxel gore on, coarser, on its own thread)
 #else
 #define VRX_DEFAULTS    "11111221201"    // a digit per setting, in that order
 #endif
