@@ -22,6 +22,7 @@ the Free Software Foundation, either version 3 of the License, or
 //   0x10565190 drawing the runs (Build).
 
 #include "bloodruns.h"
+#include "../cgame/cg_gore.h"
 
 #include <math.h>
 #include <string.h>
@@ -134,6 +135,11 @@ V3 PointAt( const Topology &t, const std::vector<V3> &pos, int tri, const float 
 
 static bool Alive( const std::vector<uint8_t> *alive, int tri ) {
 	return !alive || tri >= (int)alive->size() || ( *alive )[tri];
+}
+
+// the skin at this point of it isn't there: its triangle is gone, or it is in a hole in it
+static bool Gone( const std::vector<uint8_t> *alive, const Holes *holes, int tri, const float b[3] ) {
+	return !Alive( alive, tri ) || ( holes && holes->gone( holes->ctx, tri, b ) );
 }
 
 // --------------------------------------------------------------------------- walking the skin
@@ -283,7 +289,7 @@ int Bleeder::AddWound( const Topology &t, const std::vector<V3> &pos, const std:
 	if ( tri < 0 || tri >= t.NumTris() ) {
 		return 0;
 	}
-	const bool heavy = kind == WOUND_HEAVY, stab = kind == WOUND_STAB, drop = kind == WOUND_DROP;
+	const bool heavy = kind == WOUND_HEAVY, stab = kind == WOUND_STAB, drop = kind == WOUND_DROP, edge = kind == WOUND_EDGE;
 	float scale = size / 2.4f;
 	scale = scale < 0.8f ? 0.8f : ( scale > 1.6f ? 1.6f : scale );
 
@@ -296,6 +302,10 @@ int Bleeder::AddWound( const Topology &t, const std::vector<V3> &pos, const std:
 	if ( drop ) {
 		count = size > 2.0f ? 2 : 1;     // (a landed drop: a run or two of its own)
 		inTurn = count;
+	}
+	if ( edge ) {
+		count = 1 + (int)( Rand() * 1.99f );     // (there are many of them round one wound)
+		inTurn = 1;
 	}
 	float first = 0.03f + Rand() * 0.1f, gap = 0.05f + Rand() * 0.1f;
 
@@ -317,6 +327,10 @@ int Bleeder::AddWound( const Topology &t, const std::vector<V3> &pos, const std:
 			r.life = 1.0f + Rand() * 2.5f;
 			r.width *= 0.7f;
 			r.delay = 0.05f + Rand() * 0.2f;
+		}
+		if ( edge ) {
+			r.life = 4 + Rand() * 10;
+			r.delay = Rand() * 1.5f;
 		}
 		if ( stab ) {       // a cut: short, slow, thin
 			r.life = 1.5f + Rand() * 2.5f;
@@ -385,7 +399,7 @@ bool Bleeder::Trim( Run &r, const Topology &t, const std::vector<V3> &pos, const
 	return true;
 }
 
-void Bleeder::Step( const Topology &t, const std::vector<V3> &pos, const std::vector<uint8_t> *alive,
+void Bleeder::Step( const Topology &t, const std::vector<V3> &pos, const std::vector<uint8_t> *alive, const Holes *holes,
 					V3 down, float dt, const Settings &s, std::vector<Drip> *drips ) {
 	const float minStep = 0.55f * s.unit;
 	for ( Run &r : runs ) {
@@ -401,9 +415,28 @@ void Bleeder::Step( const Topology &t, const std::vector<V3> &pos, const std::ve
 				continue;
 			}
 			r.started = true;
+			// out of the hole first: down to its edge, and it starts there (there is no skin in the
+			// hole for it to run on, only air)
+			r.out = !Gone( alive, holes, r.tri, r.b );
+			for ( int i = 0; i < 48 && !r.out; i++ ) {
+				V3 n = FaceNormal( t, pos, r.tri ), dn = down - n * dot( n, down );
+				if ( len( dn ) < 0.08f ) {
+					break;
+				}
+				int res;
+				Walk( t, pos, nullptr, r.tri, r.b, norm( dn ) * ( 0.25f * s.unit ), down, res );
+				r.out = !Gone( alive, holes, r.tri, r.b );
+				if ( res != WALK_OK ) {
+					break;
+				}
+			}
+			if ( !r.out ) {
+				r.done = true;
+				continue;
+			}
 			Record( r );        // where it starts
 		}
-		if ( !Alive( alive, r.tri ) ) {
+		if ( Gone( alive, holes, r.tri, r.b ) ) {
 			r.done = true;      // the skin it was on was shot away
 			continue;
 		}
@@ -440,8 +473,21 @@ void Bleeder::Step( const Topology &t, const std::vector<V3> &pos, const std::ve
 			step = step < lo ? lo : step;
 			step = step > budget ? budget : step;
 			int res;
+			const int wasTri = r.tri;
+			const float wasB[3] = { r.b[0], r.b[1], r.b[2] };
 			float went = Walk( t, pos, alive, r.tri, r.b, d * ( step * sf ), down, res );
 			budget -= step;
+			if ( Gone( alive, holes, r.tri, r.b ) ) {
+				// the edge of a hole: it runs in there, out of sight, and drips
+				r.tri = wasTri;
+				memcpy( r.b, wasB, sizeof( r.b ) );
+				if ( drips ) {
+					drips->push_back( { PointAt( t, pos, r.tri, r.b ), down * ( 0.5f * r.speed ) } );
+				}
+				Record( r );
+				r.done = true;
+				break;
+			}
 			r.dist += went;
 			if ( r.dist >= minStep ) {
 				if ( (int)r.pts.size() >= MAX_POINTS && !Trim( r, t, pos, s ) ) {
@@ -468,7 +514,7 @@ void Bleeder::Step( const Topology &t, const std::vector<V3> &pos, const std::ve
 
 // --------------------------------------------------------------------------- drawing them
 
-void Bleeder::Build( const Topology &t, const std::vector<V3> &pos, const std::vector<uint8_t> *alive, const Settings &s,
+void Bleeder::Build( const Topology &t, const std::vector<V3> &pos, const std::vector<uint8_t> *alive, const Holes *holes, const Settings &s,
 					 float lift, std::vector<float> &xyz, std::vector<float> &nrm, std::vector<unsigned char> &rgba,
 					 std::vector<int> &idx, int maxVerts ) const {
 	const float joinDist = 4.2f * s.unit;       // (only neighbours this close are joined: a run that
@@ -496,7 +542,16 @@ void Bleeder::Build( const Topology &t, const std::vector<V3> &pos, const std::v
 			int tri = head ? r.tri : r.pts[i].tri;
 			const float *b = head ? r.b : r.pts[i].b;
 			float noise = head ? r.noise : r.pts[i].noise, age = head ? r.age : r.pts[i].age;
-			ok[i] = Alive( alive, tri );
+			if ( head ) {
+				ok[i] = !Gone( alive, holes, tri, b );
+			} else {
+				const Point &pt = r.pts[i];
+				if ( !holes || pt.seen != holes->version ) {
+					pt.seen = holes ? holes->version : -1;
+					pt.gone = holes && holes->gone( holes->ctx, tri, b );
+				}
+				ok[i] = Alive( alive, tri ) && !pt.gone;
+			}
 			P[i] = PointAt( t, pos, tri, b );
 			N[i] = FaceNormal( t, pos, tri );
 			// fat at the wound, thinner to the tip; older blood thinner, as if it has soaked in
@@ -526,12 +581,9 @@ void Bleeder::Build( const Topology &t, const std::vector<V3> &pos, const std::v
 			}
 			int v0 = (int)xyz.size() / 3;
 			V3 q[2] = { c - side * hw, c + side * hw };
-			// the colour of the soak round the wounds (bloodatlas.tga's blood, RTCW's own body blood
-			// bpblood.tga: on average (37, 2, 0), lit as the body is), so a run and the stain it
-			// comes out of are one blood; a little darker as it dries. (vr_goreflesh multiplies by
-			// its grey detail texture twice over: on average nothing.)
-			float f = C[i], k = 0.78f + 0.22f * f;
-			unsigned char col[4] = { (unsigned char)( 40 * k + 0.5f ), (unsigned char)( 2.5f * k + 0.5f ), 0, 255 };
+			// the one blood (cg_gore.h): a little darker as it dries
+			float f = C[i], k = 255.0f * ( 0.85f + 0.15f * f );
+			unsigned char col[4] = { (unsigned char)( GORE_BLOOD_R * k + 0.5f ), (unsigned char)( GORE_BLOOD_G * k + 0.5f ), (unsigned char)( GORE_BLOOD_B * k + 0.5f ), 255 };
 			for ( int e = 0; e < 2; e++ ) {
 				xyz.push_back( q[e].x ); xyz.push_back( q[e].y ); xyz.push_back( q[e].z );
 				nrm.push_back( N[i].x ); nrm.push_back( N[i].y ); nrm.push_back( N[i].z );

@@ -149,13 +149,13 @@ void VoxelBody::addBoneRod(V3 a, V3 b, float r, uint8_t boneId) {
 }
 
 // ------------------------------------------------------------------ carving
-Wound VoxelBody::carve(V3 entry, V3 dir, float rIn, float rOut, float energy) {
+Wound VoxelBody::carve(V3 entry, V3 dir, float rIn, float rOut, float energy, bool small) {
     Wound w{}; w.entry = entry; w.dir = norm(dir); w.rIn = rIn; w.rOut = rOut;
     const float step = cell * 0.5f, maxL = 1.2f;
     const float boneCost = 6.0f;                    // a metre of bone = 6 m of flesh
     // pass 1: where does the ray enter, how far does its energy carry it,
     // and is there body left beyond that point (=no exit)?
-    float t0 = -1, tEnd = -1, spent = 0, lastFilled = -1;
+    float t0 = -1, tEnd = -1, spent = 0, lastFilled = -1, over = 0;
     for (float t = -0.05f; t < maxL; t += step) {
         V3 p = entry + w.dir * t;
         int x = (int)floorf((p.x - origin.x) / cell), y = (int)floorf((p.y - origin.y) / cell), z = (int)floorf((p.z - origin.z) / cell);
@@ -166,13 +166,20 @@ Wound VoxelBody::carve(V3 entry, V3 dir, float rIn, float rOut, float energy) {
             if (s == SOLID) spent += step;
             if (s == BONE) spent += step * boneCost;
             if (s != CARVED) lastFilled = t;
-            if (spent > energy && tEnd < 0) tEnd = t;
+            // spent: but not half way into a bone, that it goes through (up to four centimetres more)
+            if (spent > energy && tEnd < 0 && (s != BONE || over > 0.04f)) tEnd = t;
+            if (spent > energy && s == BONE) over += step;
         }
     }
     if (t0 < 0) { w.length = 0; return w; }       // missed the body entirely
+    if (small) {                                  // through bone too, but spent before the far side of him
+        const float most = std::max(t0 + cell, lastFilled - std::max(cell * 2.0f, 0.02f));
+        tEnd = tEnd < 0 ? most : std::min(tEnd, most);
+    }
     w.exited = (tEnd < 0);
     if (tEnd < 0) tEnd = lastFilled + cell;       // through-and-through
     w.length = tEnd - t0;
+    w.start = t0;
     // pass 2: carve a tube from the entry to tEnd, radius rIn -> rOut
     for (float t = t0 - cell; t <= tEnd; t += step) {
         float f = w.length > 1e-4f ? std::max(0.0f, std::min(1.0f, (t - t0) / w.length)) : 0;
@@ -186,9 +193,11 @@ Wound VoxelBody::carve(V3 entry, V3 dir, float rIn, float rOut, float energy) {
             if (!filled(i)) continue;
             V3 p = centre(x, y, z);
             V3 d = p - c; float along = dot(d, w.dir);
-            if (len(d - w.dir * along) > r || fabsf(along) > step) continue;
+            // (a hole narrower than a cell: the cells its middle goes through)
+            if ((x != cx || y != cy || z != cz) && (len(d - w.dir * along) > r || fabsf(along) > step)) continue;
             if (state[i] == BONE) w.boneCellsHit++;
             state[i] = CARVED; w.cellsRemoved++;
+            removed.push_back(i);
         }
     }
     return w;
@@ -257,8 +266,8 @@ Mesh VoxelBody::remesh(bool onlyWounds) const {
     const int bx = nx - 1, by = ny - 1, bz = nz - 1;
     // each block's vertex, -1 none yet. Kept between calls (all -1 again when one ends, by the
     // list of those it set) instead of a table the size of the grid made and filled each time.
-    static std::vector<int> vid;
-    static std::vector<size_t> vidUsed;
+    static thread_local std::vector<int> vid;      // (bodies are worked out on a thread of their own)
+    static thread_local std::vector<size_t> vidUsed;
     if (vid.size() < (size_t)bx * by * bz) vid.assign((size_t)bx * by * bz, -1);
     auto vidx = [&](int x, int y, int z) { return ((size_t)z * by + y) * bx + x; };
     // onlyWounds: a face is only wanted where one of its two cells is CARVED, so a row of
@@ -274,7 +283,7 @@ Mesh VoxelBody::remesh(bool onlyWounds) const {
     // under the skin (below): hidden where the skin stays, raw flesh where it is cut away.
     // nearW: 1 for a cell within COLLAR of a carved one (the carved ones too).
     const int COLLAR = 3;
-    static std::vector<uint8_t> nearW;
+    static thread_local std::vector<uint8_t> nearW;
     if (onlyWounds) {
         rowFirst.assign((size_t)ny * nz, -1);
         rowLast.assign((size_t)ny * nz, -1);
@@ -344,7 +353,7 @@ Mesh VoxelBody::remesh(bool onlyWounds) const {
         for (int c = 0; c < 8; ++c) {
             int ax = x + (c & 1), ay = y + ((c >> 1) & 1), az = z + ((c >> 2) & 1);
             if (fill[c]) {                              // shallowest filled cell sets the colour
-                int d = state[base + off[c]] == BONE ? 1000 : depth[base + off[c]];
+                int d = state[base + off[c]] == BONE && !noBone ? 1000 : depth[base + off[c]];
                 if (d < best) { best = d; fx = ax; fy = ay; fz = az; }
             }
             for (int k = 0; k < 3; ++k) {                // edges in +x/+y/+z from this corner, inside the block
@@ -361,7 +370,7 @@ Mesh VoxelBody::remesh(bool onlyWounds) const {
         if (fx < 0) { fx = x; fy = y; fz = z; }
         int fi = id(fx, fy, fz);
         m.bone.push_back(boneOf[fi]);
-        m.depthCm.push_back(state[fi] == BONE ? 255 : (uint8_t)std::min(254.0f, depth[fi] * cell * 100.0f));
+        m.depthCm.push_back(state[fi] == BONE && !noBone ? 255 : (uint8_t)std::min(254.0f, depth[fi] * cell * 100.0f));
         m.wound.push_back(touchesWound ? 1 : 0);
         return v;
     };
@@ -389,6 +398,8 @@ Mesh VoxelBody::remesh(bool onlyWounds) const {
                 // and the body's surface close round one (the collar: the filled side near it)
                 if (empt != CARVED && !(empt == EMPTY && nearW[fa ? a : b])) continue;
             }
+            if (noBone && state[fa ? a : b] == BONE) continue;
+            if (organ && (*organ)[fa ? a : b] && !(*organ)[fa ? b : a]) continue;
             // the 4 blocks sharing this face's edge ring
             int q[4];
             if (k == 0) { q[0] = vertexFor(x, y - 1, z - 1); q[1] = vertexFor(x, y, z - 1); q[2] = vertexFor(x, y, z); q[3] = vertexFor(x, y - 1, z); }

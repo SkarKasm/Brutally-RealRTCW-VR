@@ -1,0 +1,15 @@
+organs.obj: the organs Brutal gore puts inside the bodies. Made by make_organs.py from:
+
+Human Reference Atlas 3D Reference Object Library (HuBMAP), male, CC BY 4.0
+  https://humanatlas.io/3d-reference-library   https://creativecommons.org/licenses/by/4.0/
+  files under https://cdn.humanatlas.io/digital-objects/ref-organ/ :
+  lung-male v1.4, heart-male v1.3, liver-male v1.2, small-intestine-male v1.2, large-intestine-male v1.3,
+  kidney-male-left v1.3, kidney-male-right v1.3, spleen-male v1.3, brain-male v1.4
+  Schlehlein, Heidi, Bruce W. Herr II, Ellen M. Quardokus, Andreas Bueckle, and Katy Borner.
+  HuBMAP CCF 3D Reference Object Library.
+
+The stomach: BodyParts3D, (c) The Database Center for Life Science licensed under CC Attribution 4.0 International
+  https://dbarchive.biosciencedbc.jp/en/bodyparts3d/ , isa_BP3D_4.0_obj_99.zip: FJ2564 (stomach);
+  FJ3145, FJ3147 and FJ2561 (kidneys, spleen) only to place it
+
+Changed: outer surfaces only, far fewer triangles, coloured, scaled and fitted to a skeleton.
